@@ -1,16 +1,21 @@
 import type { AgentLinear, PlanStep } from "./linear.js";
 import { parseBugReport, parseCountries, readPromptContext, type BugReport } from "./parse.js";
-import { formatAllFailed, formatReport, verdictLabel, type CountryOutcome } from "./repro.js";
+import type { CountryOutcome } from "./repro.js";
+import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
 import { runCountry } from "./run.js";
 import type { Semaphore, TinyFishClient } from "./tinyfish.js";
 
+/** Per-country cap on `action` activities, so two countries stay under ~16 lines in the thread. */
+export const MAX_ACTIONS_PER_COUNTRY = 8;
+
 /**
  * Decides which TinyFish PROGRESS events become Linear `action` activities:
- * skips repeats of the last posted step and anything closer than `gapMs` to the previous post.
+ * skips repeats of the last posted step, anything closer than `gapMs` to the previous post,
+ * and everything after `maxPerKey` posts.
  */
 export class ProgressThrottle {
   private last = new Map<string, { purpose: string; at: number; count: number }>();
-  constructor(private gapMs = 2500, private maxPerKey = 40, private now = () => Date.now()) {}
+  constructor(private gapMs = 2500, private maxPerKey = MAX_ACTIONS_PER_COUNTRY, private now = () => Date.now()) {}
 
   shouldPost(key: string, purpose: string): boolean {
     const prev = this.last.get(key);
@@ -177,7 +182,8 @@ export class ReproAgent {
       }`,
     });
 
-    const throttle = new ProgressThrottle(this.deps.progressGapMs, 40, this.now);
+    const startedAt = this.now();
+    const throttle = new ProgressThrottle(this.deps.progressGapMs, MAX_ACTIONS_PER_COUNTRY, this.now);
     try {
       const outcomes = await Promise.all(
         countries.map((country, i) =>
@@ -200,7 +206,7 @@ export class ReproAgent {
       if (outcomes.every((o) => !o.ok)) {
         await linear.activity(sessionId, { type: "error", body: formatAllFailed(outcomes) });
       } else {
-        await linear.activity(sessionId, { type: "response", body: formatReport(bug, outcomes) });
+        await linear.activity(sessionId, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt }) });
       }
     } finally {
       state.running = false;
@@ -231,7 +237,7 @@ export class ReproAgent {
           const purpose = String(ev.purpose ?? "").trim();
           if (purpose && throttle.shouldPost(country, purpose)) {
             await linear
-              .activity(sessionId, { type: "action", action: `Browsing from ${country}`, parameter: purpose })
+              .activity(sessionId, progressAction(country, purpose))
               .catch((e) => this.log("could not post progress", e));
           }
         }
@@ -273,6 +279,16 @@ export class ReproAgent {
       ].join("\n\n"),
     });
   }
+}
+
+/**
+ * A TinyFish PROGRESS purpose as a Linear `action`. Linear shows `action` then `parameter`
+ * on one line, so this reads "🇺🇸 Extract pricing plans, prices, and availability info…".
+ */
+export function progressAction(country: string, purpose: string) {
+  const text = purpose.replace(/\s+/g, " ").trim();
+  const parameter = text.length > 80 ? `${text.slice(0, 79).replace(/[\s,;:.]+\S*$/, "")}…` : text;
+  return { type: "action" as const, action: flag(country) || country, parameter };
 }
 
 function errMessage(err: unknown): string {

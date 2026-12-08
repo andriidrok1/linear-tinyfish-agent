@@ -28,7 +28,8 @@ const prompted = (body: string, signal?: string) => ({
   agentActivity: { content: { type: "prompt", body }, signal },
 });
 
-function repro(country: string, reproduced: boolean) {
+function repro(country: string, verdict: "reproduced" | "not_reproduced" | "expected_behavior") {
+  const reproduced = verdict === "reproduced";
   return [
     { type: "STARTED", run_id: `run-${country}`, timestamp: "t" },
     { type: "STREAMING_URL", run_id: `run-${country}`, streaming_url: `https://stream.tinyfish.ai/${country}`, timestamp: "t" },
@@ -42,9 +43,9 @@ function repro(country: string, reproduced: boolean) {
       status: "COMPLETED",
       timestamp: "t",
       result: {
-        reproduced,
+        verdict,
+        summary: reproduced ? "Checkout shows a red error banner." : "Shipping options listed.",
         observed: reproduced ? "Red banner: Something went wrong" : "Shipping options listed",
-        expected: "Shipping options listed",
         steps_taken: ["Opened cart", "Clicked Checkout"],
         evidence: reproduced ? "Banner text 'Something went wrong'" : "",
       },
@@ -81,7 +82,7 @@ const agentWith = (tf: TinyFishClient) =>
 
 describe("ReproAgent, created session", () => {
   it("acknowledges first, runs each country through TinyFish and posts one verdict", async () => {
-    const tf = fakeTinyFish({ US: repro("US", false), DE: repro("DE", true) }, { "run-US": 12, "run-DE": 20 });
+    const tf = fakeTinyFish({ US: repro("US", "not_reproduced"), DE: repro("DE", "reproduced") }, { "run-US": 12, "run-DE": 20 });
     const linear = new FakeLinear();
     await agentWith(tf.client).handle(created(), linear);
 
@@ -97,7 +98,10 @@ describe("ReproAgent, created session", () => {
     ]);
     expect(runs[0]).toMatchObject({ url: "https://shop.example.com/cart", browser_profile: "stealth" });
     expect(runs[0].goal).toContain("1. Add a product to the cart");
-    expect(runs[0].output_schema.required).toContain("reproduced");
+    expect(runs[0].output_schema.required).toContain("verdict");
+    expect(runs[0].output_schema.properties.verdict.enum).toEqual(["reproduced", "not_reproduced", "expected_behavior"]);
+    expect(runs[0].goal).toContain("proxy in the US (US)");
+    expect(runs[1].goal).toContain("proxy in Germany (DE)");
 
     // Live browser links.
     expect(linear.calls.filter((c) => c.kind === "url")).toEqual([
@@ -109,7 +113,7 @@ describe("ReproAgent, created session", () => {
     const actions = linear.calls.filter((c) => c.kind === "activity" && c.content.type === "action");
     expect(actions).toHaveLength(4);
     expect(actions.every((a) => a.kind === "activity" && a.ephemeral === false)).toBe(true);
-    expect(actions[0]).toMatchObject({ content: { action: "Browsing from US", parameter: "Open the cart" } });
+    expect(actions[0]).toMatchObject({ content: { action: "🇺🇸", parameter: "Open the cart" } });
 
     // Plan: 2 countries + verdict, all completed at the end.
     const plans = linear.calls.filter((c) => c.kind === "plan");
@@ -120,22 +124,23 @@ describe("ReproAgent, created session", () => {
     const [response] = linear.activities("response");
     expect(linear.activities("response")).toHaveLength(1);
     const body = (response as { body: string }).body;
-    expect(body).toContain("**Not reproduced in US. Reproduced in DE.**");
-    expect(body).toContain("| US | Not reproduced | 12 | 1m 30s | $0.19 |");
-    expect(body).toContain("| DE | Reproduced | 20 | 1m 30s | $0.32 |");
-    expect(body).toContain("Total: 32 steps x $0.016 = $0.51");
-    expect(body).toContain("**Observed:** Red banner: Something went wrong");
+    expect(body.split("\n")[0]).toBe("**Only happens in Germany.** Works in the US.");
+    expect(body).toContain("| 🇺🇸 US | ✅ Works | Shipping options listed. | 12 | 1m 30s | $0.19 |");
+    expect(body).toContain("| 🇩🇪 DE | 🐛 Reproduced | Checkout shows a red error banner. | 20 | 1m 30s | $0.32 |");
+    expect(body).toMatch(/^Total: 32 steps · \$0\.51 · \d+s wall clock$/m);
+    expect(body).toContain("+++ 🇩🇪 Germany: reproduced\n\n**Observed:** Red banner: Something went wrong");
+    expect(body).toContain('Reply "rerun GB" or "watch this daily".');
     expect(linear.activities("error")).toEqual([]);
   });
 
   it("falls back to default countries and leaves cost out when the step count is unknown", async () => {
-    const tf = fakeTinyFish({ US: repro("US", true), DE: repro("DE", true) });
+    const tf = fakeTinyFish({ US: repro("US", "reproduced"), DE: repro("DE", "reproduced") });
     const linear = new FakeLinear();
     await agentWith(tf.client).handle(created("Broken at https://a.example.com"), linear);
     const body = (linear.activities("response")[0] as { body: string }).body;
-    expect(body).toContain("Reproduced in US. Reproduced in DE.");
-    expect(body).toContain("| US | Reproduced | ? | 1m 30s | n/a |");
-    expect(body).not.toContain("Total:");
+    expect(body).toContain("**Reproduced in every country tested (US, DE).**");
+    expect(body).toContain("| 🇺🇸 US | 🐛 Reproduced | Checkout shows a red error banner. | ? | 1m 30s | n/a |");
+    expect(body).not.toContain("steps ·");
   });
 
   it("posts an error activity when every run fails", async () => {
@@ -165,7 +170,7 @@ describe("ReproAgent, created session", () => {
 
 describe("ReproAgent, prompted session", () => {
   it("reruns only the countries named in the follow-up", async () => {
-    const tf = fakeTinyFish({ US: repro("US", false), DE: repro("DE", true), JP: repro("JP", true) });
+    const tf = fakeTinyFish({ US: repro("US", "not_reproduced"), DE: repro("DE", "reproduced"), JP: repro("JP", "reproduced") });
     const agent = agentWith(tf.client);
     const linear = new FakeLinear();
     await agent.handle(created(), linear);
@@ -174,7 +179,7 @@ describe("ReproAgent, prompted session", () => {
     await agent.handle(prompted("rerun from JP please"), linear);
     const countries = tf.requests.filter((r) => r.url.endsWith("/run-sse")).map((r) => r.body.proxy_config.country_code);
     expect(countries).toEqual(["JP"]);
-    expect((linear.activities("response").at(-1) as { body: string }).body).toContain("Reproduced in JP");
+    expect((linear.activities("response").at(-1) as { body: string }).body).toContain("**Reproduced in Japan.**");
   });
 
   it("rebuilds the bug from the issue after a restart and creates a daily Page Monitor", async () => {

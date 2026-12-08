@@ -1,0 +1,118 @@
+{
+  "_note": "Trimmed from the first live smoke run (2026-12-08). Old schema with reproduced: boolean.",
+  "started_at": "2026-12-08T22:54:13.623Z",
+  "runs": [
+    {
+      "country": "US",
+      "run_id": "b59733ff-e8aa-454c-93c0-474b525eee37",
+      "error": null,
+      "num_of_steps": 7,
+      "duration_ms": 52000,
+      "complete": {
+        "type": "COMPLETE",
+        "run_id": "b59733ff-e8aa-454c-93c0-474b525eee37",
+        "status": "COMPLETED",
+        "timestamp": "2026-12-08T22:55:10.519Z",
+        "result": {
+          "reproduced": true,
+          "observed": "I visited https://relay.firefox.com/premium/ and found prices and 'Get Started' buttons for all three paid plans, which is US-like behavior (prices shown). The page currently serves this content from an IP in a supported region (likely US or EU). Prices displayed are: 1) Relay Premium + VPN: $6.99/mo (billed yearly $83.88), 2) Relay Premium (Email & phone protection): $3.99/mo (billed yearly $47.88) or $4.99/mo monthly, 3) Relay Premium (Unlimited email protection): $0.99/mo (billed yearly $11.88) or $1.99/mo monthly. All CTA buttons say 'Get Started'. There is a monthly/yearly billing toggle. The availability sentence reads: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Australia is NOT in the supported list, confirming the bug report's claim that Australia should show waitlist-only. The reported bug (waitlist buttons and no price) was NOT reproduced because my IP is in a supported region.",
+          "expected": "US: prices shown for all three paid plans, buttons let you subscribe. Australia: waitlist only, no prices. Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only.",
+          "steps_taken": [
+            "Visited https://relay.firefox.com/premium/ in a fresh browser session",
+            "Waited for page to finish loading",
+            "Examined the plans table section titled 'Protect your identity (and your inbox) with Firefox Relay'",
+            "Noted prices for all three paid plans: Relay Premium + VPN ($6.99/mo yearly $83.88), Relay Premium Email & phone protection ($3.99/mo yearly $47.88 or $4.99/mo monthly), Relay Premium Unlimited email protection ($0.99/mo yearly $11.88 or $1.99/mo monthly). All buttons say 'Get Started'.",
+            "Checked the monthly/yearly billing toggle - both prices were visible.",
+            "Read the availability sentence listing all supported countries. Australia is not included.",
+            "Did not click any purchase, subscribe, or waitlist buttons."
+          ],
+          "evidence": "Page text: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Prices shown: $6.99/mo, $3.99/mo, $0.99/mo. All CTA buttons say 'Get Started'. URL: https://relay.firefox.com/premium/"
+        }
+      },
+      "events": [
+        {
+          "type": "STARTED",
+          "run_id": "b59733ff-e8aa-454c-93c0-474b525eee37",
+          "timestamp": "2026-12-08T22:54:14.042Z"
+        },
+        {
+          "type": "COMPLETE",
+          "run_id": "b59733ff-e8aa-454c-93c0-474b525eee37",
+          "status": "COMPLETED",
+          "timestamp": "2026-12-08T22:55:10.519Z",
+          "result": {
+            "reproduced": true,
+            "observed": "I visited https://relay.firefox.com/premium/ and found prices and 'Get Started' buttons for all three paid plans, which is US-like behavior (prices shown). The page currently serves this content from an IP in a supported region (likely US or EU). Prices displayed are: 1) Relay Premium + VPN: $6.99/mo (billed yearly $83.88), 2) Relay Premium (Email & phone protection): $3.99/mo (billed yearly $47.88) or $4.99/mo monthly, 3) Relay Premium (Unlimited email protection): $0.99/mo (billed yearly $11.88) or $1.99/mo monthly. All CTA buttons say 'Get Started'. There is a monthly/yearly billing toggle. The availability sentence reads: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Australia is NOT in the supported list, confirming the bug report's claim that Australia should show waitlist-only. The reported bug (waitlist buttons and no price) was NOT reproduced because my IP is in a supported region.",
+            "expected": "US: prices shown for all three paid plans, buttons let you subscribe. Australia: waitlist only, no prices. Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only.",
+            "steps_taken": [
+              "Visited https://relay.firefox.com/premium/ in a fresh browser session",
+              "Waited for page to finish loading",
+              "Examined the plans table section titled 'Protect your identity (and your inbox) with Firefox Relay'",
+              "Noted prices for all three paid plans: Relay Premium + VPN ($6.99/mo yearly $83.88), Relay Premium Email & phone protection ($3.99/mo yearly $47.88 or $4.99/mo monthly), Relay Premium Unlimited email protection ($0.99/mo yearly $11.88 or $1.99/mo monthly). All buttons say 'Get Started'.",
+              "Checked the monthly/yearly billing toggle - both prices were visible.",
+              "Read the availability sentence listing all supported countries. Australia is not included.",
+              "Did not click any purchase, subscribe, or waitlist buttons."
+            ],
+            "evidence": "Page text: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Prices shown: $6.99/mo, $3.99/mo, $0.99/mo. All CTA buttons say 'Get Started'. URL: https://relay.firefox.com/premium/"
+          }
+        }
+      ]
+    },
+    {
+      "country": "AU",
+      "run_id": "3f659631-1056-4a7b-937b-aa6984f59a82",
+      "error": null,
+      "num_of_steps": 5,
+      "duration_ms": 68000,
+      "complete": {
+        "type": "COMPLETE",
+        "run_id": "3f659631-1056-4a7b-937b-aa6984f59a82",
+        "status": "COMPLETED",
+        "timestamp": "2026-12-08T22:55:35.176Z",
+        "result": {
+          "reproduced": true,
+          "observed": "The page shows 'Join the Waitlist' buttons for all three paid plans (Email protection, Email & phone protection, and Add VPN protection) with no prices displayed. The page states 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Australia is NOT in the supported list. No monthly/yearly billing toggle was present. The Free plan shows as 'Free' with a 'Get Relay' button, but all three paid tiers show waitlist-only with no pricing. The current user's region appears to be treated as unsupported, matching the Australia expected behavior (waitlist only, no prices).",
+          "expected": "- US: prices shown for all three paid plans, buttons let you subscribe.\n- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only.\n- Australia: waitlist only, no prices (Australia is not in the supported list).",
+          "steps_taken": [
+            "Opened https://relay.firefox.com/premium/ in a fresh browser session",
+            "Waited for the page to finish loading",
+            "Identified the plans table ('Protect your identity (and your inbox) with Firefox Relay') and noted all plan tiers",
+            "For Email protection, Email & phone protection, and Add VPN protection: noted prices were not shown, buttons said 'Join the Waitlist'",
+            "Checked for monthly/yearly billing toggle: none was present",
+            "Read the 'Relay Premium is available in…' sentence: listed 34 countries, Australia is NOT included",
+            "Did not click any purchase, waitlist, or subscribe buttons"
+          ],
+          "evidence": "On-page text: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Plans shown: Limited email protection (Free, 'Get Relay'), Email protection (Waitlist, 'Join the Waitlist'), Email & phone protection (Waitlist, 'Join the Waitlist'), Add VPN protection (Waitlist, 'Join the Waitlist'). No prices or currency symbols were displayed for any paid plan."
+        }
+      },
+      "events": [
+        {
+          "type": "STARTED",
+          "run_id": "3f659631-1056-4a7b-937b-aa6984f59a82",
+          "timestamp": "2026-12-08T22:54:14.005Z"
+        },
+        {
+          "type": "COMPLETE",
+          "run_id": "3f659631-1056-4a7b-937b-aa6984f59a82",
+          "status": "COMPLETED",
+          "timestamp": "2026-12-08T22:55:35.176Z",
+          "result": {
+            "reproduced": true,
+            "observed": "The page shows 'Join the Waitlist' buttons for all three paid plans (Email protection, Email & phone protection, and Add VPN protection) with no prices displayed. The page states 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Australia is NOT in the supported list. No monthly/yearly billing toggle was present. The Free plan shows as 'Free' with a 'Get Relay' button, but all three paid tiers show waitlist-only with no pricing. The current user's region appears to be treated as unsupported, matching the Australia expected behavior (waitlist only, no prices).",
+            "expected": "- US: prices shown for all three paid plans, buttons let you subscribe.\n- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only.\n- Australia: waitlist only, no prices (Australia is not in the supported list).",
+            "steps_taken": [
+              "Opened https://relay.firefox.com/premium/ in a fresh browser session",
+              "Waited for the page to finish loading",
+              "Identified the plans table ('Protect your identity (and your inbox) with Firefox Relay') and noted all plan tiers",
+              "For Email protection, Email & phone protection, and Add VPN protection: noted prices were not shown, buttons said 'Join the Waitlist'",
+              "Checked for monthly/yearly billing toggle: none was present",
+              "Read the 'Relay Premium is available in…' sentence: listed 34 countries, Australia is NOT included",
+              "Did not click any purchase, waitlist, or subscribe buttons"
+            ],
+            "evidence": "On-page text: 'Relay Premium is available in Austria, Bulgaria, Belgium, Canada, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malaysia, Malta, Netherlands, New Zealand, Poland, Portugal, Romania, Singapore, Slovakia, Slovenia, Spain, Sweden, Switzerland, United Kingdom, and the United States.' Plans shown: Limited email protection (Free, 'Get Relay'), Email protection (Waitlist, 'Join the Waitlist'), Email & phone protection (Waitlist, 'Join the Waitlist'), Add VPN protection (Waitlist, 'Join the Waitlist'). No prices or currency symbols were displayed for any paid plan."
+          }
+        }
+      ]
+    }
+  ]
+}

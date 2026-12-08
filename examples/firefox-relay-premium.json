@@ -10,7 +10,7 @@
     "Read the \"Relay Premium is available in…\" sentence on the page.",
     "Do not click any purchase or waitlist button and do not fill in any form."
   ],
-  "expected": "- US: prices shown for all three paid plans, buttons let you subscribe.\n- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only (phone masking is US/CA/PR only).\n- Australia: waitlist only, no prices (Australia is not in the supported list).",
-  "actual": "Waitlist buttons and no price, country unknown.",
+  "expected": "- US: prices shown for all three paid plans, buttons let you subscribe.\n- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only (phone masking is US/CA/PR only).\n- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold in Australia, so a waitlist there is expected behavior, not the bug.",
+  "actual": "Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.",
   "countries": ["US", "AU"]
 }

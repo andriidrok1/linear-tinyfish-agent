@@ -1,0 +1,168 @@
+// Turns per-country outcomes into the Linear `response` body. Used by the agent and by scripts/smoke.ts.
+//
+// Shape (fits one screen in a Linear thread):
+//   **Only happens in Australia, and that's by design.** Works in the US.
+//   | Country | Verdict | What TinyFish saw | Steps | Time | Cost |
+//   Total: 12 steps · $0.19 · 1m 22s
+//   +++ collapsible details per country +++
+//   Reply "rerun DE" or "watch this daily".
+
+import { SUPPORTED_COUNTRIES } from "./parse.js";
+import { countryName, firstSentence, firstSentences, PRICE_PER_STEP_USD, type CountryOutcome, type Verdict } from "./repro.js";
+
+type Status = Verdict | "failed";
+
+const BADGE: Record<Status, string> = {
+  reproduced: "🐛 Reproduced",
+  not_reproduced: "✅ Works",
+  expected_behavior: "ℹ️ By design",
+  unclear: "❓ Unclear",
+  failed: "⚠️ Run failed",
+};
+
+const LABEL: Record<Status, string> = {
+  reproduced: "Reproduced",
+  not_reproduced: "Not reproduced",
+  expected_behavior: "Expected behavior",
+  unclear: "Unclear",
+  failed: "Run failed",
+};
+
+export const statusOf = (o: CountryOutcome): Status => (o.ok && o.result ? o.result.verdict : "failed");
+
+/** Plain-text verdict, for logs and the smoke JSON. */
+export const verdictLabel = (o: CountryOutcome) => LABEL[statusOf(o)];
+
+/** "US" -> 🇺🇸, from the two regional indicator letters. */
+export function flag(code: string): string {
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+}
+
+/** "the US", "the US and Australia", "the US, Germany and Japan". */
+function names(codes: string[]): string {
+  const n = codes.map(countryName);
+  return n.length <= 1 ? (n[0] ?? "") : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`;
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** One line that answers "is this a bug, and where?" before anyone reads the table. */
+export function headline(outcomes: CountryOutcome[]): string {
+  const by = (s: Status) => outcomes.filter((o) => statusOf(o) === s).map((o) => o.country);
+  const R = by("reproduced");
+  const N = by("not_reproduced");
+  const E = by("expected_behavior");
+  const U = by("unclear");
+  const F = by("failed");
+  const used = new Set<Status>();
+
+  let lead: string;
+  if (R.length) {
+    used.add("reproduced");
+    if (R.length === outcomes.length) lead = R.length > 1 ? `Reproduced in every country tested (${R.join(", ")})` : `Reproduced in ${names(R)}`;
+    else if (N.length && !E.length) lead = `Only happens in ${names(R)}`;
+    else lead = `Reproduced in ${names(R)}`;
+  } else if (E.length) {
+    used.add("expected_behavior");
+    lead = N.length ? `Only happens in ${names(E)}, and that's by design` : `Happens in ${names(E)}, but that's by design`;
+  } else if (N.length && !U.length && !F.length) {
+    lead = "Couldn't reproduce it"; // the tail says where it works
+  } else if (N.length) {
+    used.add("not_reproduced");
+    lead = `Not reproduced in ${names(N)}`;
+  } else if (!F.length) {
+    return "**No clear verdict from TinyFish.** Open the details below, or reply \"rerun\".";
+  } else {
+    lead = "No clear verdict";
+  }
+
+  const tail: string[] = [];
+  if (!used.has("expected_behavior") && E.length) tail.push(`By design in ${names(E)}.`);
+  if (!used.has("not_reproduced") && N.length) tail.push(`Works in ${names(N)}.`);
+  if (U.length) tail.push(`${cap(names(U))}: unclear, see details.`);
+  if (F.length) tail.push(`Run failed in ${names(F)}.`);
+  return [`**${lead}.**`, ...tail].join(" ");
+}
+
+export const fmtDuration = (ms?: number) =>
+  ms === undefined ? "?" : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${Math.round(ms / 1000)}s`;
+
+export const fmtCost = (steps?: number | null) =>
+  typeof steps === "number" ? `$${(steps * PRICE_PER_STEP_USD).toFixed(2)}` : "n/a";
+
+/** Table cells can't hold pipes or newlines. */
+const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim();
+
+function saw(o: CountryOutcome): string {
+  if (!o.ok || !o.result) return firstSentence(o.error ?? "no result returned", 20);
+  return firstSentence(o.result.summary || o.result.observed, 25) || "-";
+}
+
+function details(o: CountryOutcome): string {
+  const title = `${flag(o.country)} ${cap(countryName(o.country))}: ${BADGE[statusOf(o)].replace(/^\S+\s/, "").toLowerCase()}`;
+  let body: string;
+  if (!o.ok || !o.result) {
+    body = `The run failed: ${o.error ?? "no result returned"}`;
+  } else {
+    // TinyFish is asked for short fields; clip anyway so an expanded block still fits on screen.
+    const r = o.result;
+    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(s, 1, 25)}`);
+    if (r.steps_taken.length > MAX_STEPS) steps.push(`…and ${r.steps_taken.length - MAX_STEPS} more`);
+    body = [
+      r.observed ? `**Observed:** ${firstSentences(r.observed, 2, 60)}` : "",
+      steps.length ? `**Steps:**\n${steps.join("\n")}` : "",
+      r.evidence ? `**Evidence:** ${clip(r.evidence, 200)}` : "",
+    ].filter(Boolean).join("\n\n");
+  }
+  const run = o.runId ? `TinyFish run \`${o.runId}\`` : "";
+  return [`+++ ${title}`, body, run, "+++"].filter(Boolean).join("\n\n");
+}
+
+const MAX_STEPS = 6;
+
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).replace(/\s+\S*$/, "")}…` : s);
+
+/** Order in which the "rerun XX" hint suggests an untried country. */
+const RERUN_HINT_ORDER = ["DE", "US", "GB", "JP", "FR", "CA", "AU"].filter((c) => (SUPPORTED_COUNTRIES as readonly string[]).includes(c));
+
+/** A country we haven't tried yet, for the "rerun XX" hint. */
+function nextCountry(outcomes: CountryOutcome[]): string {
+  const tried = new Set(outcomes.map((o) => o.country));
+  return RERUN_HINT_ORDER.find((c) => !tried.has(c)) ?? outcomes[0]?.country ?? "DE";
+}
+
+export interface ReportOptions {
+  /** Wall-clock time for the whole check. Defaults to the slowest country (runs go in parallel). */
+  wallMs?: number;
+}
+
+/** The final `response` activity body. */
+export function formatReport(outcomes: CountryOutcome[], opts: ReportOptions = {}): string {
+  const rows = outcomes.map(
+    (o) =>
+      `| ${flag(o.country)} ${o.country} | ${BADGE[statusOf(o)]} | ${cell(saw(o))} | ${o.steps ?? "?"} | ${fmtDuration(o.durationMs)} | ${fmtCost(o.steps)} |`,
+  );
+  const known = outcomes.filter((o) => typeof o.steps === "number");
+  const totalSteps = known.reduce((n, o) => n + (o.steps as number), 0);
+  const durations = outcomes.map((o) => o.durationMs).filter((d): d is number => typeof d === "number");
+  const wall = opts.wallMs ?? (durations.length ? Math.max(...durations) : undefined);
+  const total = [
+    known.length ? `${totalSteps} steps` : "",
+    known.length ? fmtCost(totalSteps) : "",
+    wall !== undefined ? `${fmtDuration(wall)} wall clock` : "",
+  ].filter(Boolean);
+
+  return [
+    headline(outcomes),
+    "| Country | Verdict | What TinyFish saw | Steps | Time | Cost |\n|---|---|---|---|---|---|\n" + rows.join("\n"),
+    total.length ? `Total: ${total.join(" · ")}` : "",
+    ...outcomes.map(details),
+    `Reply "rerun ${nextCountry(outcomes)}" or "watch this daily".`,
+  ].filter(Boolean).join("\n\n");
+}
+
+/** The `error` activity body when no country finished. */
+export function formatAllFailed(outcomes: CountryOutcome[]): string {
+  return `TinyFish couldn't finish any run.\n\n${outcomes.map((o) => `- ${flag(o.country)} ${o.country}: ${o.error}`).join("\n")}\n\nReply "rerun" to try again.`;
+}

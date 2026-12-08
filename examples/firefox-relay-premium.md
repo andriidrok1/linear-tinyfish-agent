@@ -30,10 +30,11 @@ Expected
 - US: prices shown for all three paid plans, buttons let you subscribe.
 - Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only
   (phone masking is US/CA/PR only).
-- Australia: waitlist only, no prices (Australia is not in the supported list).
+- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold
+  in Australia, so a waitlist there is expected behavior, not the bug.
 
 Actual (as reported)
-Waitlist buttons and no price, country unknown.
+Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.
 
 Countries to test
 US, AU. Follow-up: DE.

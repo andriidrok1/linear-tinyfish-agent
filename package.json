@@ -12,7 +12,8 @@
     "start": "node dist/index.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.scripts.json",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "report": "tsx scripts/render-report.ts"
   },
   "dependencies": {
     "@linear/sdk": "^104.1.0"

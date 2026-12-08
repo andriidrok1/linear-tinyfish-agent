@@ -13,9 +13,9 @@ The job here is one most developers dislike: a customer reports a bug, nobody on
 1. Linear sends an `AgentSessionEvent` webhook. The server checks the signature, answers 200 right away and works in the background.
 2. A `thought` goes up within a second or two, then the issue moves to the team's first "started" state.
 3. The issue is parsed for a URL, steps, expected and actual behavior, and countries (`Countries: DE, US`). No countries means `DEFAULT_COUNTRIES` (US and DE).
-4. The session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for `reproduced`, `observed`, `expected`, `steps_taken`, `evidence`. At most 2 runs are open at once, the default TinyFish account limit.
-5. Each live browser link is added to the session as "Live browser · DE". TinyFish progress events show up as `action` activities (repeats and bursts are dropped so the thread stays readable).
-6. When the runs finish, one `response` lists the verdict per country, what TinyFish saw, the steps it took, run time and cost. If every run failed you get an `error` instead, with the reason.
+4. The session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section says the behavior is by design in that country), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote. The goal tells TinyFish which country its proxy is in. At most 2 runs are open at once, the default TinyFish account limit.
+5. Each live browser link is added to the session as "Live browser · DE". TinyFish progress events show up as `action` activities prefixed with the country flag, e.g. "🇺🇸 Extract pricing plans…". Repeats and bursts are dropped, and each country posts at most 8.
+6. When the runs finish, one `response` sized for a single screen: a headline ("**Only happens in Australia, and that's by design.** Works in the US."), a table with verdict, what TinyFish saw, steps, time and cost per country, a total line, and per-country details (observed, steps, evidence, run id) in Linear collapsible sections (`+++ Title` ... `+++`). If every run failed you get an `error` instead, with the reason. `npm run report -- smoke-out/<file>.json` re-renders a saved smoke run without calling TinyFish.
 
 Follow-ups in the same thread:
 

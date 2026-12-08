@@ -1,0 +1,160 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MAX_ACTIONS_PER_COUNTRY, ProgressThrottle, progressAction } from "../src/agent.js";
+import { flag, formatReport, headline } from "../src/report.js";
+import { asReproResult, buildGoal, OUTPUT_SCHEMA, type CountryOutcome, type Verdict } from "../src/repro.js";
+import { outcomesFromSmoke } from "../scripts/render-report.js";
+
+const ok = (country: string, verdict: Verdict, summary = `${country} summary.`): CountryOutcome => ({
+  country,
+  ok: true,
+  runId: `run-${country}`,
+  steps: 5,
+  durationMs: 50_000,
+  result: { verdict, summary, observed: `${country} observed.`, steps_taken: ["Opened the page"], evidence: "'Join the Waitlist'" },
+});
+const failed = (country: string): CountryOutcome => ({ country, ok: false, error: "Site blocked the browser" });
+
+describe("headline", () => {
+  it.each([
+    [[ok("US", "not_reproduced"), ok("AU", "not_reproduced")], "**Couldn't reproduce it.** Works in the US and Australia."],
+    [[ok("US", "reproduced"), ok("AU", "reproduced")], "**Reproduced in every country tested (US, AU).**"],
+    [[ok("JP", "reproduced")], "**Reproduced in Japan.**"],
+    [[ok("US", "not_reproduced"), ok("DE", "reproduced")], "**Only happens in Germany.** Works in the US."],
+    [[ok("US", "not_reproduced"), ok("AU", "expected_behavior")], "**Only happens in Australia, and that's by design.** Works in the US."],
+    [[ok("AU", "expected_behavior")], "**Happens in Australia, but that's by design.**"],
+    [
+      [ok("US", "not_reproduced"), ok("AU", "expected_behavior"), ok("DE", "reproduced")],
+      "**Reproduced in Germany.** By design in Australia. Works in the US.",
+    ],
+    [[ok("US", "not_reproduced"), failed("JP")], "**Not reproduced in the US.** Run failed in Japan."],
+    [[ok("US", "unclear"), ok("AU", "expected_behavior")], "**Happens in Australia, but that's by design.** The US: unclear, see details."],
+    [[ok("US", "unclear"), ok("AU", "unclear")], '**No clear verdict from TinyFish.** Open the details below, or reply "rerun".'],
+  ])("%#", (outcomes, want) => {
+    expect(headline(outcomes)).toBe(want);
+  });
+});
+
+describe("formatReport", () => {
+  it("is a headline, a table, a total, collapsed details and a footer", () => {
+    const body = formatReport(
+      [ok("US", "not_reproduced", "Prices shown, buttons say Get Started."), ok("AU", "expected_behavior", "Waitlist | no prices.")],
+      { wallMs: 82_000 },
+    );
+    const lines = body.split("\n");
+    expect(lines[0]).toBe("**Only happens in Australia, and that's by design.** Works in the US.");
+    expect(body).toContain("| Country | Verdict | What TinyFish saw | Steps | Time | Cost |");
+    expect(body).toContain("| 🇺🇸 US | ✅ Works | Prices shown, buttons say Get Started. | 5 | 50s | $0.08 |");
+    expect(body).toContain("| 🇦🇺 AU | ℹ️ By design | Waitlist \\| no prices. | 5 | 50s | $0.08 |");
+    expect(body).toContain("Total: 10 steps · $0.16 · 1m 22s wall clock");
+    expect(body).toContain("+++ 🇦🇺 Australia: by design\n\n**Observed:** AU observed.");
+    expect(body).toContain("TinyFish run `run-AU`\n\n+++");
+    expect(lines.at(-1)).toBe('Reply "rerun DE" or "watch this daily".');
+    // Everything outside the collapsed blocks fits on one screen.
+    const visible = body.replace(/\n\+\+\+ [^\n]*\n[\s\S]*?\n\+\+\+/g, "");
+    expect(visible.split("\n").filter(Boolean).length).toBeLessThanOrEqual(8);
+  });
+
+  it("clips long fields in the details", () => {
+    const long = ok("US", "reproduced");
+    long.result!.observed = "One. Two. Three. Four.";
+    long.result!.steps_taken = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const body = formatReport([long]);
+    expect(body).toContain("**Observed:** One. Two.\n");
+    expect(body).toContain("6. f\n…and 2 more");
+  });
+});
+
+describe("asReproResult", () => {
+  it("reads the new schema", () => {
+    expect(asReproResult({ verdict: "expected_behavior", summary: "s", observed: "o", steps_taken: ["x"], evidence: "e" })).toEqual({
+      verdict: "expected_behavior",
+      summary: "s",
+      observed: "o",
+      steps_taken: ["x"],
+      evidence: "e",
+    });
+  });
+
+  it("normalizes loose verdict strings", () => {
+    expect(asReproResult({ verdict: "Not reproduced", observed: "o" })?.verdict).toBe("not_reproduced");
+    expect(asReproResult({ verdict: "expected by design", observed: "o" })?.verdict).toBe("expected_behavior");
+    expect(asReproResult({ verdict: "Reproduced", observed: "o" })?.verdict).toBe("reproduced");
+  });
+
+  it("maps the old boolean only when the text agrees with it", () => {
+    expect(asReproResult({ reproduced: true, observed: "Red banner: Something went wrong." })?.verdict).toBe("reproduced");
+    expect(asReproResult({ reproduced: false, observed: "Shipping options listed." })?.verdict).toBe("not_reproduced");
+    expect(asReproResult({ reproduced: true, observed: "The reported bug was NOT reproduced." })?.verdict).toBe("unclear");
+    expect(asReproResult({ reproduced: true, observed: "I couldn't reproduce it." })?.verdict).toBe("unclear");
+    expect(asReproResult({ reproduced: true, observed: "Waitlist only, matching the Australia expected behavior." })?.verdict).toBe("unclear");
+    expect(asReproResult({ reproduced: false, observed: "The bug was reproduced on the second try." })?.verdict).toBe("unclear");
+  });
+
+  it("derives a short summary from observed when there is none", () => {
+    const r = asReproResult({ reproduced: false, observed: "Prices are shown for all plans. Buttons say Get Started." });
+    expect(r?.summary).toBe("Prices are shown for all plans.");
+  });
+
+  it("shows text without a verdict as unclear, and rejects results with nothing in them", () => {
+    expect(asReproResult({ observed: "Page loaded" })?.verdict).toBe("unclear");
+    expect(asReproResult({ foo: 1 })).toBeUndefined();
+    expect(asReproResult("done")).toBeUndefined();
+    expect(asReproResult(null)).toBeUndefined();
+  });
+});
+
+describe("goal and schema", () => {
+  const bug = { title: "t", url: "https://a.example", steps: ["Open it"], expected: "e", actual: "a", countries: [] };
+
+  it("asks for a verdict enum and short fields", () => {
+    expect(OUTPUT_SCHEMA.required).toEqual(["verdict", "summary", "observed", "steps_taken", "evidence"]);
+    expect(OUTPUT_SCHEMA.properties.steps_taken.maxItems).toBe(6);
+  });
+
+  it("defines each verdict for the proxy's country", () => {
+    const goal = buildGoal(bug, "AU");
+    expect(goal).toContain("proxy in Australia (AU)");
+    expect(goal).toContain('"reproduced": you saw the reported actual behavior yourself, and the expected behavior above does not allow it for Australia.');
+    expect(goal).toContain('"not_reproduced"');
+    expect(goal).toContain('"expected_behavior": you saw the reported behavior, but the expected behavior above says it is how the site is meant to work in Australia (by design).');
+    expect(goal).toContain("under 25 words");
+    expect(goal).toContain("at most 2 sentences");
+    expect(goal).toContain("at most 6 short items");
+  });
+});
+
+describe("progress actions", () => {
+  it("prefixes the TinyFish purpose with the country flag and clips it", () => {
+    expect(flag("GB")).toBe("🇬🇧");
+    expect(progressAction("US", "Extract pricing plans, prices, and availability info from premium page")).toEqual({
+      type: "action",
+      action: "🇺🇸",
+      parameter: "Extract pricing plans, prices, and availability info from premium page",
+    });
+    const long = progressAction("AU", "word ".repeat(40)).parameter;
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.endsWith("word…")).toBe(true);
+  });
+
+  it(`posts at most ${MAX_ACTIONS_PER_COUNTRY} actions per country by default`, () => {
+    let t = 0;
+    const throttle = new ProgressThrottle(0, undefined, () => t++);
+    const posted = Array.from({ length: 20 }, (_, i) => throttle.shouldPost("US", `step ${i}`)).filter(Boolean);
+    expect(posted).toHaveLength(MAX_ACTIONS_PER_COUNTRY);
+    expect(throttle.shouldPost("AU", "step 0")).toBe(true);
+  });
+});
+
+describe("the first live smoke run (old schema)", () => {
+  const record = JSON.parse(readFileSync(new URL("./fixtures/relay-smoke-2026-12-08.json", import.meta.url), "utf8"));
+
+  it("no longer claims the bug reproduced in the US", () => {
+    const { outcomes, wallMs } = outcomesFromSmoke(record);
+    expect(outcomes.map((o) => o.result?.verdict)).toEqual(["unclear", "unclear"]);
+    expect(wallMs).toBe(81_553);
+    const body = formatReport(outcomes, { wallMs });
+    expect(body).not.toMatch(/Reproduced in/);
+    expect(body).toContain("Total: 12 steps · $0.19 · 1m 22s wall clock");
+  });
+});

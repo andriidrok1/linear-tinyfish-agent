@@ -10,7 +10,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseBugReport, parseCountries, SUPPORTED_COUNTRIES, type BugReport } from "../src/parse.js";
-import { buildRunRequest, formatAllFailed, formatReport, PRICE_PER_STEP_USD, verdictLabel } from "../src/repro.js";
+import { formatAllFailed, formatReport, verdictLabel } from "../src/report.js";
+import { buildRunRequest, PRICE_PER_STEP_USD } from "../src/repro.js";
 import { runCountry, type CountryRun } from "../src/run.js";
 import { Semaphore, TINYFISH_BASE, TinyFishClient, type TinyFishEvent } from "../src/tinyfish.js";
 
@@ -166,9 +167,10 @@ const runs: CountryRun[] = await Promise.all(
   ),
 );
 
+const wallMs = Date.now() - t0;
 const outcomes = runs.map((r) => r.outcome);
 const allFailed = outcomes.every((o) => !o.ok);
-const body = allFailed ? formatAllFailed(outcomes) : formatReport(bug, outcomes);
+const body = allFailed ? formatAllFailed(outcomes) : formatReport(outcomes, { wallMs });
 
 console.log(`\n===== Linear ${allFailed ? "error" : "response"} activity =====\n`);
 console.log(body);
@@ -183,6 +185,7 @@ const record = {
   bug,
   countries,
   concurrency,
+  wall_ms: wallMs,
   price_per_step_usd: PRICE_PER_STEP_USD,
   runs: runs.map((r) => ({
     country: r.outcome.country,
