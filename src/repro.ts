@@ -15,10 +15,10 @@ export const OUTPUT_SCHEMA = {
   type: "object",
   properties: {
     verdict: { type: "string", enum: [...VERDICTS] },
-    summary: { type: "string", description: "One sentence, under 25 words." },
-    observed: { type: "string", description: "At most 2 sentences." },
+    summary: { type: "string" },
+    observed: { type: "string" },
     steps_taken: { type: "array", items: { type: "string" }, maxItems: 6 },
-    evidence: { type: "string", description: "One short quote of on-page text, or the URL." },
+    evidence: { type: "string" },
   },
   required: ["verdict", "summary", "observed", "steps_taken", "evidence"],
 };

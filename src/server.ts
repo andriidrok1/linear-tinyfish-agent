@@ -31,6 +31,7 @@ export function createApp(deps: ServerDeps) {
 
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (process.env.LOG_REQUESTS) console.log(`${new Date().toISOString()} ${req.method} ${url.pathname}`);
     const send = (status: number, body: string, type = "text/plain; charset=utf-8") => {
       res.writeHead(status, { "Content-Type": type });
       res.end(body);
