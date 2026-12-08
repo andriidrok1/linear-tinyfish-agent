@@ -97,7 +97,9 @@ const fromArgs = parseCountries(countryArg.toUpperCase());
 if (countryArg && !fromArgs.length) die(`No supported country in --countries ${countryArg}.`);
 const fallback = parseCountries(process.env.DEFAULT_COUNTRIES ?? "US,DE");
 const countries = fromArgs.length ? fromArgs : bug.countries.length ? bug.countries : fallback.length ? fallback : ["US", "DE"];
-const concurrency = Math.max(1, Number(args.concurrency ?? process.env.TINYFISH_CONCURRENCY ?? 2));
+const concurrencyText = String(args.concurrency ?? process.env.TINYFISH_CONCURRENCY ?? 2).trim();
+if (!/^[1-9]\d*$/.test(concurrencyText)) die(`--concurrency / TINYFISH_CONCURRENCY must be a whole number above 0, got "${concurrencyText}".`);
+const concurrency = Number(concurrencyText);
 
 console.log(`Bug: ${bug.title}`);
 console.log(`URL: ${bug.url}`);
