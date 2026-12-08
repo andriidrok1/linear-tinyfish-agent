@@ -2,7 +2,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const MAX_WEBHOOK_AGE_MS = 60_000;
 
-export type VerifyResult = { ok: true; payload: any } | { ok: false; reason: string };
+/**
+ * `stale` means the signature is good but webhookTimestamp is old, which is what a Linear retry
+ * (1 min, 1 h, 6 h later) can look like. The server answers those with 200 and drops them, so
+ * Linear doesn't count them as failures and disable the webhook.
+ */
+export type VerifyResult = { ok: true; payload: any } | { ok: false; reason: string; stale?: boolean };
 
 /**
  * Checks a Linear webhook the way https://linear.app/developers/webhooks describes:
@@ -30,7 +35,7 @@ export function verifyLinearWebhook(
   }
   const ts = Number(payload?.webhookTimestamp);
   if (!Number.isFinite(ts) || Math.abs(now - ts) > MAX_WEBHOOK_AGE_MS) {
-    return { ok: false, reason: "webhookTimestamp outside the 60 s window" };
+    return { ok: false, reason: "webhookTimestamp outside the 60 s window", stale: true };
   }
   return { ok: true, payload };
 }

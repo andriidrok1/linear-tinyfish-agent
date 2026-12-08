@@ -25,6 +25,15 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** The one HTML template for the few pages a person sees: home, install success, install error. */
+export function page(title: string, html: string): string {
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}a{color:#5e6ad2}</style>
+<h1>${escapeHtml(title)}</h1>${html}</html>`;
+}
+
+const TRY_AGAIN = `<p><a href="/oauth/authorize">Try again</a></p>`;
+
 export function createApp(deps: ServerDeps) {
   const log = deps.log ?? ((msg, err) => console.log(msg, err ?? ""));
   const seenDeliveries = new Set<string>();
@@ -38,8 +47,13 @@ export function createApp(deps: ServerDeps) {
     };
 
     try {
-      if (req.method === "GET" && url.pathname === "/") {
-        return send(200, "TinyFish repro agent for Linear. Install it at /oauth/authorize\n");
+      if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/") {
+        if (req.method === "HEAD") return send(200, "");
+        return send(
+          200,
+          page("@TinyFish for Linear", `<p>Reproduces Linear bug reports in a real browser from several countries with TinyFish.</p><p><a href="/oauth/authorize">Install it in your Linear workspace</a></p>`),
+          "text/html; charset=utf-8",
+        );
       }
 
       if (req.method === "GET" && url.pathname === "/oauth/authorize") {
@@ -51,18 +65,26 @@ export function createApp(deps: ServerDeps) {
         const error = url.searchParams.get("error");
         const code = url.searchParams.get("code");
         const state = url.searchParams.get("state");
-        if (error || !code || !state) return send(400, `OAuth failed: ${error ?? "missing code or state"}\n`);
+        const failed = (message: string) =>
+          send(400, page("Install failed", `<p>${escapeHtml(message)}</p>${TRY_AGAIN}`), "text/html; charset=utf-8");
+        if (error || !code || !state) {
+          const why = [error, url.searchParams.get("error_description")].filter(Boolean).join(": ");
+          return failed(`Linear said: ${why || "missing code or state"}`);
+        }
         let inst;
         try {
           inst = await deps.oauth.handleCallback(code, state);
         } catch (err) {
           log("OAuth callback failed", err);
-          return send(400, `OAuth failed: ${err instanceof Error ? err.message : String(err)}\n`);
+          return failed(err instanceof Error ? err.message : String(err));
         }
         log(`installed in workspace ${inst.organizationName} (${inst.organizationId})`);
         return send(
           200,
-          `<!doctype html><title>Installed</title><p>@TinyFish is installed in <b>${escapeHtml(inst.organizationName)}</b>. Assign a bug to it or mention it in a comment.</p>`,
+          page(
+            "Installed",
+            `<p>@TinyFish is installed in <b>${escapeHtml(inst.organizationName)}</b>. Assign a bug to it or mention it in a comment.</p><p><a href="https://linear.app">Back to Linear</a></p>`,
+          ),
           "text/html; charset=utf-8",
         );
       }
@@ -70,8 +92,13 @@ export function createApp(deps: ServerDeps) {
       if (req.method === "POST" && url.pathname === "/webhook") {
         const raw = await readBody(req);
         const check = verifyLinearWebhook(raw, req.headers["linear-signature"] as string | undefined, deps.webhookSecret);
+        if (!check.ok && check.stale) {
+          log(`dropped a correctly signed but old webhook (${check.reason}); probably a Linear retry`);
+          return send(200, "stale, ignored\n");
+        }
         if (!check.ok) {
-          log(`rejected webhook: ${check.reason}`);
+          const hint = check.reason === "signature mismatch" ? ". Re-copy the Webhook signing secret from the Linear app into LINEAR_WEBHOOK_SECRET and restart" : "";
+          log(`rejected webhook: ${check.reason}${hint}`);
           return send(401, "invalid signature\n");
         }
         const delivery = req.headers["linear-delivery"] as string | undefined;

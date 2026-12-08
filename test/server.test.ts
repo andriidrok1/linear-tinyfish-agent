@@ -54,3 +54,35 @@ describe("OAuth install", () => {
     expect(await res.text()).toContain("OAuth state is missing or expired");
   });
 });
+
+describe("review fixes: server", () => {
+  it("answers 200 to a correctly signed but stale webhook and drops it", async () => {
+    const body = JSON.stringify({ type: "AgentSessionEvent", action: "created", webhookTimestamp: Date.now() - 3600_000 });
+    const sig = createHmac("sha256", secret).update(body).digest("hex");
+    const before = events.length;
+    const res = await post(body, sig);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("stale, ignored\n");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events.length).toBe(before);
+  });
+
+  it("still rejects a stale webhook with a bad signature", async () => {
+    const body = JSON.stringify({ type: "AgentSessionEvent", webhookTimestamp: Date.now() - 3600_000 });
+    expect((await post(body, "1".repeat(64))).status).toBe(401);
+  });
+
+  it("serves HEAD / and a home page that links to the install", async () => {
+    expect((await fetch(`${base}/`, { method: "HEAD" })).status).toBe(200);
+    const html = await (await fetch(`${base}/`)).text();
+    expect(html).toContain('href="/oauth/authorize"');
+  });
+
+  it("shows Linear's error_description and a Try again link when the install fails", async () => {
+    const res = await fetch(`${base}/oauth/callback?error=access_denied&error_description=${encodeURIComponent("User <denied> it")}`);
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("access_denied: User &#60;denied&#62; it");
+    expect(html).toContain('<a href="/oauth/authorize">Try again</a>');
+  });
+});

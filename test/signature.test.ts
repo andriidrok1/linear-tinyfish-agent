@@ -32,6 +32,6 @@ describe("verifyLinearWebhook", () => {
   it("rejects payloads older than 60 seconds", () => {
     const old = Buffer.from(JSON.stringify({ webhookTimestamp: now - 61_000 }));
     const r = verifyLinearWebhook(old, sign(old), secret, now);
-    expect(r).toEqual({ ok: false, reason: "webhookTimestamp outside the 60 s window" });
+    expect(r).toEqual({ ok: false, reason: "webhookTimestamp outside the 60 s window", stale: true });
   });
 });
