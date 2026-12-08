@@ -98,7 +98,7 @@ export interface CountryOutcome {
 }
 
 const SAYS_NOT_REPRODUCED = /(?:\bnot|n't|\bnever|\bunable to|\bfailed to)\s+(?:be\s+|been\s+)?reproduc/i;
-const SAYS_REPRODUCED = /\b(was|is|been|successfully)\s+reproduced\b/i;
+const SAYS_REPRODUCED = /\breproduc(ed|ible|es)\b/i;
 /** "matching the Australia expected behavior", "as expected", "by design": the old boolean may mean "site behaved per spec". */
 const SAYS_EXPECTED = /\b(match(es|ing)?|consistent with|in line with)\s+(the\s+)?([\w-]+\s+){0,2}expected\b|\bas expected\b|\bby design\b|\bas intended\b/i;
 
@@ -108,6 +108,8 @@ function normalizeVerdict(v: unknown): Verdict | undefined {
   const s = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
   if ((VERDICTS as readonly string[]).includes(s) || s === "unclear") return s as Verdict;
   if (/^(not|no|cannot|could_?not|un)_?reproduc/.test(s) || s === "works") return "not_reproduced";
+  // "unexpected", "not expected behavior", "non_expected": the opposite of by design, so no guess.
+  if (/(un|not_|non_?)(expected|intended)/.test(s)) return undefined;
   if (/expected|by_design|intended/.test(s)) return "expected_behavior";
   if (/^reproduc/.test(s) || s === "bug") return "reproduced";
   return undefined;
@@ -132,6 +134,17 @@ export function firstSentences(text: string, count = 1, maxWords = 25): string {
 
 export const firstSentence = (text: string, maxWords = 25) => firstSentences(text, 1, maxWords);
 
+/** A steps_taken item as text: strings as is, objects by their first string field, null dropped. */
+function stepText(item: unknown): string {
+  if (typeof item === "string") return item.trim();
+  if (item === null || item === undefined) return "";
+  if (typeof item === "object") {
+    const text = Object.values(item).find((v): v is string => typeof v === "string" && v.trim() !== "");
+    return text?.trim() ?? JSON.stringify(item);
+  }
+  return String(item);
+}
+
 /** Accepts whatever TinyFish put in `result` and returns it if it can be read as a verdict. */
 export function asReproResult(result: unknown): ReproResult | undefined {
   if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
@@ -152,7 +165,7 @@ export function asReproResult(result: unknown): ReproResult | undefined {
     verdict,
     summary: summary || firstSentence(observed, 18),
     observed,
-    steps_taken: Array.isArray(r.steps_taken) ? r.steps_taken.map(String) : [],
+    steps_taken: Array.isArray(r.steps_taken) ? r.steps_taken.map(stepText).filter(Boolean) : [],
     evidence,
   };
 }

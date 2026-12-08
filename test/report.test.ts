@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_ACTIONS_PER_COUNTRY, ProgressThrottle, progressAction } from "../src/agent.js";
-import { flag, formatReport, headline } from "../src/report.js";
+import { flag, fmtDuration, formatAllFailed, formatReport, headline } from "../src/report.js";
 import { asReproResult, buildGoal, OUTPUT_SCHEMA, type CountryOutcome, type Verdict } from "../src/repro.js";
 import { outcomesFromSmoke } from "../scripts/render-report.js";
 
@@ -156,5 +156,55 @@ describe("the first live smoke run (old schema)", () => {
     const body = formatReport(outcomes, { wallMs });
     expect(body).not.toMatch(/Reproduced in/);
     expect(body).toContain("Total: 12 steps · $0.19 · 1m 22s wall clock");
+  });
+});
+
+describe("review fixes: report", () => {
+  it("says 'Only happens in' only when every other country cleanly worked", () => {
+    expect(headline([ok("US", "reproduced"), ok("DE", "not_reproduced"), failed("JP")])).toBe(
+      "**Reproduced in the US.** Works in Germany. Run failed in Japan.",
+    );
+    expect(headline([ok("US", "reproduced"), ok("DE", "not_reproduced"), ok("JP", "unclear")])).toMatch(/^\*\*Reproduced in the US\.\*\*/);
+    expect(headline([ok("US", "expected_behavior"), ok("DE", "not_reproduced"), failed("JP")])).toMatch(
+      /^\*\*Happens in the US, but that's by design\.\*\*/,
+    );
+  });
+
+  it("rounds durations to seconds before splitting into h/m/s", () => {
+    expect(fmtDuration(59_600)).toBe("1m 0s");
+    expect(fmtDuration(119_600)).toBe("2m 0s");
+    expect(fmtDuration(3_725_000)).toBe("1h 2m 5s");
+    expect(fmtDuration(499)).toBe("0s");
+    expect(fmtDuration(NaN)).toBe("?");
+    expect(fmtDuration(-5)).toBe("?");
+  });
+
+  it("keeps TinyFish text from breaking the collapsible blocks", () => {
+    const evil = ok("US", "reproduced");
+    evil.result!.observed = "Line one.\n+++\nInjected";
+    evil.result!.steps_taken = ["Clicked\n+++ x"];
+    evil.result!.evidence = "+++ evil\n```\nunclosed fence";
+    const body = formatReport([evil, { country: "DE", ok: false, error: "Proxy | 502\n+++ x", runId: "r`id" }]);
+    expect(body.split("\n").filter((l) => l.startsWith("+++")).map((l) => l.slice(0, 4))).toEqual(["+++ ", "+++", "+++ ", "+++"]);
+    expect(body).not.toContain("```");
+    expect(body).toContain("**Error:** Proxy | 502 ++ x");
+    expect(body).toContain("TinyFish run `rid`");
+    expect(body).not.toContain("The run failed: run failed");
+  });
+
+  it("formats all-failed without 'undefined'", () => {
+    const body = formatAllFailed([{ country: "US", ok: false }, { country: "DE", ok: false, error: "line1\nline2" }]);
+    expect(body).not.toContain("undefined");
+    expect(body).toContain("US: no result returned");
+    expect(body).toContain("DE: line1 line2");
+  });
+
+  it("does not read 'unexpected' as by design, and drops junk steps", () => {
+    for (const v of ["unexpected", "not expected behavior", "not_expected_behavior"]) {
+      expect(asReproResult({ verdict: v, summary: "x" })?.verdict).toBe("unclear");
+    }
+    expect(asReproResult({ reproduced: false, summary: "Issue reproduced successfully" })?.verdict).toBe("unclear");
+    const r = asReproResult({ verdict: "reproduced", summary: "s", steps_taken: [null, { action: "Clicked Buy" }, 3, "ok"] });
+    expect(r?.steps_taken).toEqual(["Clicked Buy", "3", "ok"]);
   });
 });

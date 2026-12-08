@@ -61,11 +61,12 @@ export function headline(outcomes: CountryOutcome[]): string {
   if (R.length) {
     used.add("reproduced");
     if (R.length === outcomes.length) lead = R.length > 1 ? `Reproduced in every country tested (${R.join(", ")})` : `Reproduced in ${names(R)}`;
-    else if (N.length && !E.length) lead = `Only happens in ${names(R)}`;
+    else if (N.length && !E.length && !U.length && !F.length) lead = `Only happens in ${names(R)}`;
     else lead = `Reproduced in ${names(R)}`;
   } else if (E.length) {
     used.add("expected_behavior");
-    lead = N.length ? `Only happens in ${names(E)}, and that's by design` : `Happens in ${names(E)}, but that's by design`;
+    const only = N.length && !U.length && !F.length;
+    lead = only ? `Only happens in ${names(E)}, and that's by design` : `Happens in ${names(E)}, but that's by design`;
   } else if (N.length && !U.length && !F.length) {
     lead = "Couldn't reproduce it"; // the tail says where it works
   } else if (N.length) {
@@ -85,17 +86,30 @@ export function headline(outcomes: CountryOutcome[]): string {
   return [`**${lead}.**`, ...tail].join(" ");
 }
 
-export const fmtDuration = (ms?: number) =>
-  ms === undefined ? "?" : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${Math.round(ms / 1000)}s`;
+/** 59.6 s -> "1m 0s", 3725 s -> "1h 2m 5s". Rounds to whole seconds first so "1m 60s" can't happen. */
+export function fmtDuration(ms?: number): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "?";
+  const total = Math.round(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h ? `${h}h ${m}m ${s}s` : m ? `${m}m ${s}s` : `${s}s`;
+}
 
 export const fmtCost = (steps?: number | null) =>
   typeof steps === "number" ? `$${(steps * PRICE_PER_STEP_USD).toFixed(2)}` : "n/a";
 
 /** Table cells can't hold pipes or newlines. */
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim();
+const cell = (s: string) => flat(s).replace(/\|/g, "\\|");
+
+/**
+ * Text from TinyFish on one line, so it can't open or close a `+++` block, start a heading
+ * or a code fence. Backticks become quotes for the same reason.
+ */
+const flat = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").replace(/\+{3,}/g, "++").trim();
 
 function saw(o: CountryOutcome): string {
-  if (!o.ok || !o.result) return firstSentence(o.error ?? "no result returned", 20);
+  if (!o.ok || !o.result) return firstSentence(errorText(o), 20);
   return firstSentence(o.result.summary || o.result.observed, 25) || "-";
 }
 
@@ -103,23 +117,25 @@ function details(o: CountryOutcome): string {
   const title = `${flag(o.country)} ${cap(countryName(o.country))}: ${BADGE[statusOf(o)].replace(/^\S+\s/, "").toLowerCase()}`;
   let body: string;
   if (!o.ok || !o.result) {
-    body = `The run failed: ${o.error ?? "no result returned"}`;
+    body = `**Error:** ${flat(errorText(o))}`;
   } else {
     // TinyFish is asked for short fields; clip anyway so an expanded block still fits on screen.
     const r = o.result;
-    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(s, 1, 25)}`);
+    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(flat(s), 1, 25)}`);
     if (r.steps_taken.length > MAX_STEPS) steps.push(`…and ${r.steps_taken.length - MAX_STEPS} more`);
     body = [
-      r.observed ? `**Observed:** ${firstSentences(r.observed, 2, 60)}` : "",
+      r.observed ? `**Observed:** ${firstSentences(flat(r.observed), 2, 60)}` : "",
       steps.length ? `**Steps:**\n${steps.join("\n")}` : "",
-      r.evidence ? `**Evidence:** ${clip(r.evidence, 200)}` : "",
+      r.evidence ? `**Evidence:** ${clip(flat(r.evidence), 200)}` : "",
     ].filter(Boolean).join("\n\n");
   }
-  const run = o.runId ? `TinyFish run \`${o.runId}\`` : "";
+  const run = o.runId ? `TinyFish run \`${o.runId.replace(/[`\s]/g, "")}\`` : "";
   return [`+++ ${title}`, body, run, "+++"].filter(Boolean).join("\n\n");
 }
 
 const MAX_STEPS = 6;
+
+const errorText = (o: CountryOutcome) => o.error?.trim() || "no result returned";
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).replace(/\s+\S*$/, "")}…` : s);
 
@@ -164,5 +180,6 @@ export function formatReport(outcomes: CountryOutcome[], opts: ReportOptions = {
 
 /** The `error` activity body when no country finished. */
 export function formatAllFailed(outcomes: CountryOutcome[]): string {
-  return `TinyFish couldn't finish any run.\n\n${outcomes.map((o) => `- ${flag(o.country)} ${o.country}: ${o.error}`).join("\n")}\n\nReply "rerun" to try again.`;
+  const lines = outcomes.map((o) => `- ${flag(o.country)} ${o.country}: ${flat(errorText(o))}`);
+  return `TinyFish couldn't finish any run.\n\n${lines.join("\n")}\n\nReply "rerun" to try again.`;
 }
