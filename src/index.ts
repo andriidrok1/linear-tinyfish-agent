@@ -1,43 +1,27 @@
-import { ReproAgent } from "./agent.js";
-import { loadConfig } from "./config.js";
-import { SdkAgentLinear } from "./linear.js";
-import { LinearOAuth, TokenStore } from "./oauth.js";
-import { createApp } from "./server.js";
-import { Semaphore, TinyFishClient } from "./tinyfish.js";
+// Startup checks that must run before anything else is loaded: Node version, .env, config.
+import { ConfigError, loadConfig, nodeVersionProblem } from "./config.js";
+
+const tooOld = nodeVersionProblem();
+if (tooOld) {
+  console.error(tooOld);
+  process.exit(1);
+}
 
 try {
   process.loadEnvFile();
-} catch {
-  // no .env file: rely on the real environment (Railway etc.)
+} catch (e: any) {
+  // No .env file is fine (Railway etc. set real env vars). Anything else, like a typo in it, is not.
+  if (e?.code !== "ENOENT") throw e;
 }
 
-const config = loadConfig();
-const oauth = new LinearOAuth(
-  {
-    clientId: config.linearClientId,
-    clientSecret: config.linearClientSecret,
-    redirectUri: `${config.publicUrl}/oauth/callback`,
-  },
-  new TokenStore(config.tokenStorePath),
-);
-const agent = new ReproAgent({
-  tinyfish: new TinyFishClient(config.tinyfishApiKey),
-  semaphore: new Semaphore(config.tinyfishConcurrency),
-  defaultCountries: config.defaultCountries,
-});
+let config;
+try {
+  config = loadConfig();
+} catch (e) {
+  if (!(e instanceof ConfigError)) throw e;
+  console.error(e.message);
+  process.exit(1);
+}
 
-const app = createApp({
-  webhookSecret: config.linearWebhookSecret,
-  oauth,
-  onAgentSessionEvent: async (payload) => {
-    const org: string = payload.organizationId;
-    await agent.handle(payload, new SdkAgentLinear(() => oauth.accessToken(org)));
-  },
-});
-
-app.listen(config.port, () => {
-  console.log(`listening on :${config.port}`);
-  console.log(`install:  ${config.publicUrl}/oauth/authorize`);
-  console.log(`webhook:  ${config.publicUrl}/webhook`);
-  console.log(`callback: ${config.publicUrl}/oauth/callback`);
-});
+const { start } = await import("./main.js");
+start(config);
