@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { formatAllFailed, formatReport } from "../src/report.js";
 import { asReproResult, type CountryOutcome } from "../src/repro.js";
+import { isMain } from "./is-main.js";
 
 export function outcomesFromSmoke(record: any): { outcomes: CountryOutcome[]; wallMs?: number } {
   const outcomes: CountryOutcome[] = record.runs.map((r: any): CountryOutcome => {
@@ -22,7 +23,7 @@ export function outcomesFromSmoke(record: any): { outcomes: CountryOutcome[]; wa
   return { outcomes, wallMs };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const file = process.argv[2];
   if (!file) {
     console.error("Usage: npm run report -- smoke-out/<file>.json");

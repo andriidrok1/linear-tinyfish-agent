@@ -208,3 +208,14 @@ describe("review fixes: report", () => {
     expect(r?.steps_taken).toEqual(["Clicked Buy", "3", "ok"]);
   });
 });
+
+describe("scripts main check", () => {
+  it("matches paths with spaces and Windows-style paths via pathToFileURL", async () => {
+    const { isMain } = await import("../scripts/is-main.js");
+    const { pathToFileURL } = await import("node:url");
+    const p = "/tmp/my dir/render-report.ts";
+    expect(isMain(pathToFileURL(p).href, p)).toBe(true);
+    expect(isMain(`file://${p}`, p)).toBe(false); // the old check would have compared this
+    expect(isMain(pathToFileURL(p).href, undefined)).toBe(false);
+  });
+});
