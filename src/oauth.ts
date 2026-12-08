@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 // https://linear.app/developers/oauth-2-0-authentication and /developers/agents
 export const SCOPES = "read,write,app:assignable,app:mentionable";
 const TOKEN_URL = "https://api.linear.app/oauth/token";
+export const REFRESH_MARGIN_MS = 60 * 60_000;
 
 export interface Installation {
   organizationId: string;
@@ -16,34 +17,62 @@ export interface Installation {
   expiresAt: number;
 }
 
-/** One JSON file, keyed by Linear organization id. Fine for a single process. */
+/**
+ * One JSON file, keyed by Linear organization id. Fine for a single process.
+ * Writes are queued one after another and go through a uniquely named temp file, so two
+ * installs or refreshes at once can't interleave and leave half a file behind.
+ */
 export class TokenStore {
   private cache?: Record<string, Installation>;
-  constructor(private path: string) {}
+  private writes: Promise<void> = Promise.resolve();
+
+  constructor(
+    private path: string,
+    private log: (msg: string) => void = (msg) => console.error(msg),
+  ) {}
 
   private async load(): Promise<Record<string, Installation>> {
     if (!this.cache) {
+      let text: string | undefined;
       try {
-        this.cache = JSON.parse(await readFile(this.path, "utf8"));
+        text = await readFile(this.path, "utf8");
       } catch (e: any) {
         if (e.code !== "ENOENT") throw e;
-        this.cache = {};
       }
+      this.cache = text === undefined ? {} : this.parse(text);
     }
     return this.cache!;
+  }
+
+  /** A broken file is moved aside once and logged, instead of failing every webhook after it. */
+  private parse(text: string): Record<string, Installation> {
+    try {
+      const data = JSON.parse(text);
+      if (data && typeof data === "object" && !Array.isArray(data)) return data;
+    } catch {
+      // fall through
+    }
+    const aside = `${this.path}.broken-${Date.now()}`;
+    this.log(`Token file ${this.path} is not valid JSON. Moved it to ${aside}; install the app again at /oauth/authorize.`);
+    void rename(this.path, aside).catch(() => {});
+    return {};
   }
 
   async get(organizationId: string) {
     return (await this.load())[organizationId];
   }
 
-  async put(inst: Installation) {
-    const all = await this.load();
-    all[inst.organizationId] = inst;
-    await mkdir(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp`;
-    await writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
-    await rename(tmp, this.path);
+  put(inst: Installation): Promise<void> {
+    const write = this.writes.then(async () => {
+      const all = await this.load();
+      all[inst.organizationId] = inst;
+      await mkdir(dirname(this.path), { recursive: true });
+      const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      await writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
+      await rename(tmp, this.path);
+    });
+    this.writes = write.catch(() => {});
+    return write;
   }
 }
 
@@ -54,7 +83,8 @@ export interface OAuthConfig {
 }
 
 export class LinearOAuth {
-  private pendingStates = new Map<string, number>();
+  /** OAuth state -> expiry. Exposed read-only for tests. */
+  readonly pendingStates = new Map<string, number>();
   private refreshing = new Map<string, Promise<string>>();
 
   constructor(
@@ -64,8 +94,10 @@ export class LinearOAuth {
   ) {}
 
   authorizeUrl(): string {
+    const now = Date.now();
+    for (const [s, expires] of this.pendingStates) if (expires < now) this.pendingStates.delete(s);
     const state = randomBytes(16).toString("hex");
-    this.pendingStates.set(state, Date.now() + 10 * 60_000);
+    this.pendingStates.set(state, now + 10 * 60_000);
     const url = new URL("https://linear.app/oauth/authorize");
     url.searchParams.set("client_id", this.cfg.clientId);
     url.searchParams.set("redirect_uri", this.cfg.redirectUri);
@@ -110,11 +142,18 @@ export class LinearOAuth {
     return inst;
   }
 
-  /** Returns a usable access token for the workspace, refreshing it if it's within 5 minutes of expiry. */
+  async isInstalled(organizationId: string): Promise<boolean> {
+    return Boolean(await this.store.get(organizationId));
+  }
+
+  /**
+   * Returns a usable access token for the workspace. Refreshes an hour before expiry, so a token
+   * handed out at the start of a 12-minute run is still good at the end of it.
+   */
   async accessToken(organizationId: string): Promise<string> {
     const inst = await this.store.get(organizationId);
     if (!inst) throw new Error(`No installation for workspace ${organizationId}. Visit /oauth/authorize first.`);
-    if (inst.expiresAt - 5 * 60_000 > Date.now()) return inst.accessToken;
+    if (inst.expiresAt - REFRESH_MARGIN_MS > Date.now()) return inst.accessToken;
     if (!inst.refreshToken) throw new Error("Access token expired and there is no refresh token. Reinstall the app.");
 
     // One refresh at a time per workspace: Linear rotates the refresh token on use.

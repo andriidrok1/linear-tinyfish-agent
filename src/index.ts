@@ -30,8 +30,8 @@ const app = createApp({
   webhookSecret: config.linearWebhookSecret,
   oauth,
   onAgentSessionEvent: async (payload) => {
-    const token = await oauth.accessToken(payload.organizationId);
-    await agent.handle(payload, new SdkAgentLinear(token));
+    const org: string = payload.organizationId;
+    await agent.handle(payload, new SdkAgentLinear(() => oauth.accessToken(org)));
   },
 });
 
