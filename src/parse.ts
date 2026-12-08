@@ -1,11 +1,87 @@
 /** Countries TinyFish's proxy_config.country_code accepts (OpenAPI enum for /v1/automation/run-sse). */
 export const SUPPORTED_COUNTRIES = ["US", "GB", "CA", "DE", "FR", "JP", "AU"] as const;
 
+const isSupported = (code: string) => (SUPPORTED_COUNTRIES as readonly string[]).includes(code);
+
+/** Names people write, mapped to the code TinyFish takes. */
 const COUNTRY_NAMES: Record<string, string> = {
-  "united states": "US", usa: "US", america: "US",
-  "united kingdom": "GB", uk: "GB", britain: "GB", england: "GB",
+  "united states": "US", usa: "US", "u.s.": "US", "u.s.a.": "US",
+  "united kingdom": "GB", "great britain": "GB", britain: "GB", england: "GB", "u.k.": "GB",
   canada: "CA", germany: "DE", france: "FR", japan: "JP", australia: "AU",
 };
+
+/**
+ * Places people ask for that TinyFish has no proxy in. Only these get the "skipped" note;
+ * an upper-case two-letter word that isn't here (IT, IN, NO) is just a word.
+ */
+const UNSUPPORTED_NAMES = [
+  "Brazil", "Mexico", "India", "China", "Spain", "Italy", "Netherlands", "Poland", "Ukraine", "Russia",
+  "South Korea", "Korea", "Singapore", "Sweden", "Switzerland", "Ireland", "New Zealand", "Argentina",
+  "Indonesia", "Turkey", "Europe", "EU",
+];
+const UNSUPPORTED_CODES: Record<string, string> = {
+  BR: "Brazil", MX: "Mexico", ES: "Spain", NL: "Netherlands", PL: "Poland", UA: "Ukraine", RU: "Russia",
+  KR: "South Korea", SG: "Singapore", SE: "Sweden", CH: "Switzerland", IE: "Ireland", NZ: "New Zealand",
+  CN: "China", EU: "EU",
+};
+
+export const COUNTRY_NOTE_PREFIX = `TinyFish proxies cover ${SUPPORTED_COUNTRIES.join(" ")}`;
+
+/** "TinyFish proxies cover US GB CA DE FR JP AU; skipped Brazil, EU", or "" when nothing was skipped. */
+export const skippedNote = (skipped: string[]) => (skipped.length ? `${COUNTRY_NOTE_PREFIX}; skipped ${skipped.join(", ")}.` : "");
+
+export interface CountryMatch {
+  /** Supported codes, in the order they appear. */
+  codes: string[];
+  /** Places named that TinyFish can't proxy, for a visible note. */
+  skipped: string[];
+}
+
+/** Words after which a lower-case code like "de" is meant as a country ("rerun de", "from jp"). */
+const LOWER_TRIGGER = /\b(?:re-?run|retry|run|try|check|in|from)\s+$/i;
+
+/**
+ * Finds countries in free text: upper-case ISO codes ("DE, US"), "UK", English names
+ * ("Germany", "the UK"), and lower-case codes right after rerun/in/from or after another country
+ * ("rerun de fr"). With `anyCase` (a "Countries:" section) lower-case codes always count.
+ * A lone lower-case "us" in a sentence doesn't count.
+ */
+export function findCountries(text: string, anyCase = false): CountryMatch {
+  const found: { code?: string; skip?: string; at: number; end: number }[] = [];
+  for (const m of text.matchAll(/\b[A-Za-z]{2}\b/g)) {
+    const at = m.index!;
+    const raw = m[0];
+    const upper = raw.toUpperCase();
+    const isUpper = raw === upper;
+    if (!isUpper && raw !== raw.toLowerCase()) continue; // "Us", "De": a word
+    if (/[.\-]/.test(text[at + 2] ?? "") && /[A-Za-z]/.test(text[at + 3] ?? "")) continue; // "u.s.", "DE-DE"
+    if (!isUpper && !anyCase) {
+      const before = text.slice(0, at);
+      const prev = found.at(-1);
+      const afterCountry = prev && /^\s*(,|and|&)?\s*$/i.test(text.slice(prev.end, at));
+      if (!LOWER_TRIGGER.test(before) && !afterCountry) continue;
+    }
+    const code = upper === "UK" ? "GB" : upper;
+    if (isSupported(code)) found.push({ code, at, end: at + 2 });
+    else if (UNSUPPORTED_CODES[code]) found.push({ skip: UNSUPPORTED_CODES[code], at, end: at + 2 });
+  }
+  const lower = text.toLowerCase();
+  const nameRe = (name: string) => new RegExp(`(?<![\\w.])${name.toLowerCase().replace(/\./g, "\\.")}(?![\\w])`, "g");
+  for (const [name, code] of Object.entries(COUNTRY_NAMES)) {
+    for (const m of lower.matchAll(nameRe(name))) found.push({ code, at: m.index!, end: m.index! + name.length });
+  }
+  for (const name of UNSUPPORTED_NAMES) {
+    if (name === "EU") continue; // matched above as a code
+    for (const m of lower.matchAll(nameRe(name))) found.push({ skip: name, at: m.index!, end: m.index! + name.length });
+  }
+  found.sort((a, b) => a.at - b.at);
+  const codes = [...new Set(found.flatMap((f) => (f.code ? [f.code] : [])))];
+  // "South Korea" also matches "Korea": keep the longest name at each spot.
+  const skipped = [...new Set(found.filter((f) => f.skip && !found.some((g) => g !== f && g.at <= f.at && g.end >= f.end && g.end - g.at > f.end - f.at)).map((f) => f.skip!))];
+  return { codes, skipped };
+}
+
+export const parseCountries = (text: string, anyCase = false) => findCountries(text, anyCase).codes;
 
 export interface BugReport {
   title: string;
@@ -15,33 +91,25 @@ export interface BugReport {
   actual?: string;
   /** Countries named in the issue or the mention, in order. Empty means "use defaults". */
   countries: string[];
-}
-
-/**
- * Finds country codes in free text: upper-case ISO codes ("DE, US"), "UK", or English names.
- * Lower-case two-letter words are ignored so "us" in a sentence doesn't count.
- */
-export function parseCountries(text: string): string[] {
-  const found: { code: string; at: number }[] = [];
-  for (const m of text.matchAll(/\b[A-Z]{2}\b/g)) {
-    const code = m[0] === "UK" ? "GB" : m[0];
-    if ((SUPPORTED_COUNTRIES as readonly string[]).includes(code)) found.push({ code, at: m.index! });
-  }
-  const lower = text.toLowerCase();
-  for (const [name, code] of Object.entries(COUNTRY_NAMES)) {
-    if (name === "uk") continue; // handled above as an upper-case code
-    for (const m of lower.matchAll(new RegExp(`\\b${name}\\b`, "g"))) found.push({ code, at: m.index! });
-  }
-  found.sort((a, b) => a.at - b.at);
-  return [...new Set(found.map((f) => f.code))];
+  /** Countries named that TinyFish can't proxy (Brazil, EU). */
+  skippedCountries?: string[];
+  /** The issue description as written (trimmed, capped), for TinyFish when sections are missing. */
+  description?: string;
+  /** Text of the comment that mentioned the agent. */
+  note?: string;
+  /** A URL we refused because TinyFish can't reach it (localhost, private network). */
+  privateUrl?: string;
 }
 
 type Section = "url" | "steps" | "expected" | "actual" | "countries";
 
 const SECTION_LABELS: [Section, RegExp][] = [
-  ["steps", /^(steps( to reproduce)?|repro( steps)?|reproduction( steps)?|how to reproduce|str)$/i],
-  ["expected", /^expected( behaviou?r| result)?$/i],
-  ["actual", /^(actual|observed|what happens)( behaviou?r| result)?$/i],
+  [
+    "steps",
+    /^(steps( to reproduce( the (bug|behaviou?r|issue|problem))?)?|to reproduce|repro( steps)?|reproduction( steps)?|how to reproduce|str)$/i,
+  ],
+  ["expected", /^expected( behaviou?r| results?| outcome)?$/i],
+  ["actual", /^(actual|observed|current|what happens)( behaviou?r| results?| outcome)?$/i],
   ["url", /^(url|link|page|site|where)$/i],
   ["countries", /^(countries|country|regions?|locations?|test from|geo|(countries|regions) to test( from)?|test countries)$/i],
 ];
@@ -50,13 +118,14 @@ const SECTION_LABELS: [Section, RegExp][] = [
 const ONE_PARAGRAPH: Section[] = ["url", "countries"];
 
 /**
- * "## Steps to reproduce", "**Expected:** foo", "Actual: bar", or a label alone on its line
- * ("Steps", "Actual (as reported)") -> [section, rest of line]
+ * "## Steps to reproduce", "**Expected:** foo", "Actual: bar", "## 🐛 Steps", or a label alone on
+ * its line ("Steps", "Actual (as reported)") -> [section, rest of line]
  */
 function matchHeader(line: string): [Section, string] | undefined {
   const cleaned = line
     .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)?/, "")
     .replace(/[*_]/g, "")
+    .replace(/^[^\p{L}\d]+/u, "") // emoji and other decoration before the label
     .trim()
     // "Actual (as reported):" -> "Actual:"
     .replace(/^([A-Za-z][A-Za-z ]{0,40}?)\s*\([^()]{0,40}\)\s*(?=:|$)/, "$1");
@@ -66,19 +135,103 @@ function matchHeader(line: string): [Section, string] | undefined {
   return hit ? [hit[0], (m[2] ?? "").trim()] : undefined;
 }
 
-const URL_RE = /https?:\/\/[^\s<>()[\]"'`]+/;
+/** A heading or a bold-only line we don't know ("## Environment", "**Screenshots**"): ends the section. */
+const OTHER_HEADING = /^\s*(#{1,6}\s+\S|(\*\*|__)[^*_]+(\*\*|__):?\s*$)/;
 
-function firstUrl(text: string): string | undefined {
-  return text.match(URL_RE)?.[0].replace(/[.,;:!?]+$/, "");
+const FENCE = /^\s*(```|~~~)/;
+const LIST_ITEM = /^\s*(\d+[.)]|[-*+])\s+/;
+const CHECKBOX = /^\[[ xX]\]\s+/;
+
+/** Hosts that are never the page to test: Linear itself and its file uploads. */
+const SKIP_HOST = /(^|\.)linear\.app$/i;
+
+/** localhost, loopback, RFC 1918, .local/.internal: TinyFish's cloud browser can't open these. */
+export function isPrivateUrl(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  );
 }
 
-const LIST_ITEM = /^\s*(\d+[.)]|[-*+])\s+/;
+/** Linear escapes underscores in Markdown ("foo\_bar"). */
+const unescapeLinear = (s: string) => s.replace(/\\_/g, "_");
+
+/** Trailing punctuation that isn't part of the URL, keeping balanced parentheses (Wikipedia). */
+function trimUrl(raw: string): string {
+  let url = raw;
+  for (;;) {
+    const before = url;
+    url = url.replace(/[.,;:!?'"*_]+$/, "");
+    if (url.endsWith(")") && (url.match(/\(/g) ?? []).length < (url.match(/\)/g) ?? []).length) url = url.slice(0, -1);
+    if (url === before) return url;
+  }
+}
+
+/**
+ * Every http(s) URL in `text`, in order, without image links (`![..](..)`) and Linear's own links.
+ * Handles `<https://..>`, `[text](https://..)`, trailing punctuation and "\_".
+ */
+export function extractUrls(text: string): string[] {
+  const cleaned = unescapeLinear(text).replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+  const urls: string[] = [];
+  for (const m of cleaned.matchAll(/https?:\/\/[^\s<>"'`[\]]+/g)) {
+    const url = trimUrl(m[0]);
+    let host = "";
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      continue;
+    }
+    if (!SKIP_HOST.test(host)) urls.push(url);
+  }
+  return urls;
+}
+
+/** The first usable URL in `text`, or undefined. */
+export const firstUrl = (text: string) => extractUrls(text)[0];
+
+/** Linear sometimes keeps the code fence around a pasted body; unwrap it if it's the whole thing. */
+function unwrapWholeFence(text: string): string {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length >= 2 && FENCE.test(lines[0]) && /^\s*(```|~~~)\s*$/.test(lines.at(-1)!) && !lines.slice(1, -1).some((l) => FENCE.test(l))) {
+    return lines.slice(1, -1).join("\n");
+  }
+  return text;
+}
+
+export const MAX_DESCRIPTION_CHARS = 3000;
+
+const clipText = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()} [truncated]` : s);
 
 /** Parses the issue description (Markdown) into the fields a repro needs. */
 export function parseBugReport(title: string, description: string, extraText = ""): BugReport {
+  const body = unwrapWholeFence(unescapeLinear(description));
   const sections: Partial<Record<Section, string[]>> = {};
+  const outsideFences: string[] = [];
   let current: Section | undefined;
-  for (const line of description.split(/\r?\n/)) {
+  let inFence = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (FENCE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    outsideFences.push(line);
+
     const header = matchHeader(line);
     if (header) {
       current = header[0];
@@ -86,7 +239,11 @@ export function parseBugReport(title: string, description: string, extraText = "
       if (header[1]) sections[current]!.push(header[1]);
       continue;
     }
-    if (!current || /^\s*(```|~~~)/.test(line)) continue;
+    if (OTHER_HEADING.test(line)) {
+      current = undefined;
+      continue;
+    }
+    if (!current) continue;
     const lines = sections[current]!;
     if (!line.trim()) {
       if (ONE_PARAGRAPH.includes(current) && lines.length) current = undefined;
@@ -102,21 +259,34 @@ export function parseBugReport(title: string, description: string, extraText = "
 
   const join = (s?: string[]) => (s?.length ? s.join("\n").trim() : undefined);
   const steps = (sections.steps ?? [])
-    .map((l) => l.replace(LIST_ITEM, "").trim())
+    .map((l) => l.replace(LIST_ITEM, "").replace(CHECKBOX, "").trim())
     .filter(Boolean);
 
   // "US, AU. Follow-up: DE." means test US and AU now; DE is for a later rerun.
   const countryText = (sections.countries ?? []).map((l) => l.replace(/\bfollow[- ]?ups?\b[\s\S]*$/i, "")).join("\n");
-  const countries = parseCountries([countryText, extraText].join("\n"));
+  const fromSection = findCountries(countryText, true);
+  const fromNote = findCountries(extraText);
+  // Countries asked for in the mention win over the issue's own list.
+  const countries = fromNote.codes.length ? fromNote.codes : fromSection.codes;
+  const skippedCountries = [...new Set([...fromSection.skipped, ...fromNote.skipped])];
 
-  return {
+  // Priority: the URL/Page label, the mention, the title, then the rest of the description.
+  const url = firstUrl(join(sections.url) ?? "") ?? firstUrl(extraText) ?? firstUrl(title) ?? firstUrl(outsideFences.join("\n"));
+  const privateUrl = url && isPrivateUrl(url) ? url : undefined;
+
+  const bug: BugReport = {
     title: title.trim(),
-    url: firstUrl(join(sections.url) ?? "") ?? firstUrl(description) ?? firstUrl(extraText) ?? firstUrl(title),
+    url: privateUrl ? undefined : url,
     steps,
     expected: join(sections.expected),
     actual: join(sections.actual),
     countries,
   };
+  if (skippedCountries.length) bug.skippedCountries = skippedCountries;
+  if (body.trim()) bug.description = clipText(body.trim(), MAX_DESCRIPTION_CHARS);
+  if (extraText.trim()) bug.note = clipText(extraText.trim(), 1500);
+  if (privateUrl) bug.privateUrl = privateUrl;
+  return bug;
 }
 
 const decodeEntities = (s: string) =>
@@ -124,17 +294,16 @@ const decodeEntities = (s: string) =>
 
 /**
  * Reads Linear's `promptContext` (the XML-ish string in AgentSessionEvent `created` webhooks).
- * Returns the issue title/description and the text of the comment that mentioned the agent.
+ * Returns the issue title/description and the text of the comment that mentioned the agent:
+ * the last comment in the primary thread with a user mention in it, not the whole thread.
  */
 export function readPromptContext(promptContext: string): { title: string; description: string; comment: string } {
   const issueBlock = promptContext.match(/<issue\b[^>]*>([\s\S]*?)(<parent-issue\b|<\/issue>)/)?.[1] ?? promptContext;
   const tag = (src: string, name: string) =>
     decodeEntities(src.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`))?.[1] ?? "").trim();
   const thread = promptContext.match(/<primary-directive-thread\b[^>]*>([\s\S]*?)<\/primary-directive-thread>/)?.[1] ?? "";
-  const comment = decodeEntities(
-    [...thread.matchAll(/<comment\b[^>]*>([\s\S]*?)<\/comment>/g)]
-      .map((m) => m[1].replace(/<user\b[^>]*>[\s\S]*?<\/user>/g, "").trim())
-      .join("\n"),
-  );
+  const comments = [...thread.matchAll(/<comment\b[^>]*>([\s\S]*?)<\/comment>/g)].map((m) => m[1]);
+  const mention = comments.filter((c) => /<user\b/.test(c)).at(-1) ?? comments.at(-1) ?? "";
+  const comment = decodeEntities(mention.replace(/<user\b[^>]*>[\s\S]*?<\/user>/g, "").trim());
   return { title: tag(issueBlock, "title"), description: tag(issueBlock, "description"), comment };
 }
