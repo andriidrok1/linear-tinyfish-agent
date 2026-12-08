@@ -1,0 +1,256 @@
+// Session flows the reviewers broke: races with Stop, chatty follow-ups, URL and country changes.
+import { describe, expect, it } from "vitest";
+import { ReproAgent } from "../src/agent.js";
+import { Semaphore, type TinyFishClient } from "../src/tinyfish.js";
+import { FakeLinear } from "./helpers.js";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A TinyFish stand-in that starts runs after `startDelay` ms and completes after `runMs` more. */
+function fakeTinyFish(opts: { startDelay?: number; runMs?: number } = {}) {
+  const t = {
+    requests: [] as any[],
+    cancelled: [] as string[],
+    monitors: 0,
+    async *runSse(req: any, signal?: AbortSignal) {
+      t.requests.push(req);
+      const id = `run_${t.requests.length}`;
+      await sleep(opts.startDelay ?? 0);
+      yield { type: "STARTED", run_id: id, timestamp: "" };
+      yield { type: "STREAMING_URL", run_id: id, streaming_url: `https://live/${id}`, timestamp: "" };
+      await sleep(opts.runMs ?? 1);
+      if (signal?.aborted) throw new Error("aborted");
+      yield {
+        type: "COMPLETE",
+        run_id: id,
+        status: "COMPLETED",
+        timestamp: "",
+        result: { verdict: "reproduced", summary: "Broken.", observed: "o", steps_taken: [], evidence: "e" },
+      };
+    },
+    async getRun() {
+      return { num_of_steps: 3, started_at: null, finished_at: null };
+    },
+    async cancelRun(id: string) {
+      t.cancelled.push(id);
+    },
+    async createPageMonitor() {
+      t.monitors++;
+      return { id: `mon_${t.monitors}` };
+    },
+  };
+  return t;
+}
+
+const created = (description: string, extra: any = {}) => ({
+  action: "created",
+  agentSession: { id: "S", issue: { id: "I", identifier: "ENG-1", title: "Bug", description }, ...extra },
+});
+const prompted = (body: string, signal?: string) => ({ action: "prompted", agentSession: { id: "S" }, agentActivity: { body, signal } });
+
+function setup(tfOpts: Parameters<typeof fakeTinyFish>[0] = {}, defaults = ["US"], semaphore = new Semaphore(2)) {
+  const tf = fakeTinyFish(tfOpts);
+  const linear = new FakeLinear();
+  const agent = new ReproAgent({ tinyfish: tf as unknown as TinyFishClient, semaphore, defaultCountries: defaults, progressGapMs: 0, log: () => {} });
+  return { tf, linear, agent };
+}
+
+const bodies = (linear: FakeLinear, type?: string) => linear.activities(type).map((a: any) => a.body ?? a.action);
+const countriesRun = (tf: ReturnType<typeof fakeTinyFish>) => tf.requests.map((r) => r.proxy_config.country_code);
+
+describe("Stop", () => {
+  it("right after assign prevents any run, even while the first thought is still in flight", async () => {
+    const { tf, linear, agent } = setup();
+    const slow = linear.activity.bind(linear);
+    linear.activity = async (s, c, e) => {
+      await sleep(30);
+      return slow(s, c, e);
+    };
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(5);
+    await agent.handle(prompted("", "stop"), linear);
+    await run;
+    expect(tf.requests).toEqual([]);
+    expect(bodies(linear)).toContain("Stopped before any TinyFish run reported in.");
+    expect(linear.calls.filter((c) => c.kind === "plan" || c.kind === "url" || c.kind === "move")).toEqual([]);
+  });
+
+  it("is final: nothing is posted after the Stopped reply, and late run ids are cancelled", async () => {
+    const { tf, linear, agent } = setup({ startDelay: 40, runMs: 40 }, ["US", "DE"]);
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(10);
+    await agent.handle(prompted("", "stop"), linear);
+    const at = linear.calls.length;
+    await run;
+    await sleep(20);
+    expect(linear.calls.slice(at)).toEqual([]);
+    expect(tf.cancelled.sort()).toEqual([]); // aborted before STARTED: the stream is dropped
+    expect(bodies(linear, "response")).toEqual(["Stopped before any TinyFish run reported in."]);
+  });
+
+  it("cancels the runs that already reported in and posts no verdict", async () => {
+    const { tf, linear, agent } = setup({ runMs: 100 }, ["US", "DE"]);
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(20);
+    await agent.handle(prompted("stop please"), linear);
+    const at = linear.calls.length;
+    await run;
+    expect(tf.cancelled.sort()).toEqual(["run_1", "run_2"]);
+    expect(bodies(linear, "response")).toEqual(["Stopped. Cancelled 2 TinyFish run(s)."]);
+    expect(linear.calls.slice(at)).toEqual([]);
+  });
+
+  it("cancels a run whose id arrives after Stop", async () => {
+    const { tf, linear, agent } = setup({ startDelay: 30 });
+    // A stream that ignores the abort and reports STARTED anyway.
+    tf.runSse = async function* (req: any) {
+      tf.requests.push(req);
+      await sleep(30);
+      yield { type: "STARTED", run_id: "late", timestamp: "" };
+    } as any;
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(5);
+    await agent.handle(prompted("", "stop"), linear);
+    await run;
+    await sleep(40);
+    expect(tf.cancelled).toContain("late");
+  });
+
+  it("treats typed cancel as stop and mentions a running monitor", async () => {
+    const { linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    await agent.handle(prompted("watch this daily"), linear);
+    await agent.handle(prompted("cancel"), linear);
+    expect(bodies(linear, "response").at(-1)).toMatch(/^Stopped\. Nothing was running\. The daily monitor `mon_1` keeps running; delete it/);
+  });
+});
+
+describe("follow-ups", () => {
+  it("chit-chat never starts runs or monitors", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    const before = tf.requests.length;
+    for (const msg of ["thanks, I'll fix tomorrow", "Is this US only?", "Fixed in https://github.com/acme/web/pull/12", "don't run it again", "I will monitor it myself daily"]) {
+      await agent.handle(prompted(msg), linear);
+    }
+    expect(tf.requests.length).toBe(before);
+    expect(tf.monitors).toBe(0);
+    expect(linear.activities("response").at(-1)).toMatchObject({ body: expect.stringContaining("`watch this daily`") });
+  });
+
+  it("'still working' is a thought, so the session isn't marked complete", async () => {
+    const { linear, agent } = setup({ runMs: 50 });
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(10);
+    await agent.handle(prompted("rerun"), linear);
+    await run;
+    expect(linear.activities("thought").map((a: any) => a.body)).toContain("Still working on the current run. I'll post the verdict when it's done.");
+  });
+
+  it("a second rerun right behind the first doesn't double-start runs", async () => {
+    const { tf, linear, agent } = setup({ runMs: 30 });
+    await agent.handle(created("URL: https://x.example"), linear);
+    tf.requests.length = 0;
+    await Promise.all([agent.handle(prompted("rerun"), linear), agent.handle(prompted("rerun"), linear)]);
+    expect(tf.requests).toHaveLength(1);
+  });
+
+  it("creates one monitor and refuses a second", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    await agent.handle(prompted("watch this daily"), linear);
+    await agent.handle(prompted("monitor it"), linear);
+    expect(tf.monitors).toBe(1);
+    expect(bodies(linear, "response").at(-1)).toMatch(/Already watching .* delete monitor `mon_1`/);
+  });
+
+  it("a URL in the run command replaces the stored one", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://prod.example.com\nCountries: JP"), linear);
+    await agent.handle(prompted("rerun on <https://staging.example.com/checkout>, please"), linear);
+    expect(tf.requests.map((r) => `${r.url} ${r.proxy_config.country_code}`)).toEqual([
+      "https://prod.example.com JP",
+      "https://staging.example.com/checkout JP",
+    ]);
+  });
+
+  it("refuses private URLs without running", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("Broken at http://localhost:3000/checkout"), linear);
+    expect(tf.requests).toEqual([]);
+    expect(bodies(linear, "elicitation")[0]).toMatch(/only reach public URLs/);
+    await agent.handle(prompted("rerun http://192.168.1.4/x"), linear);
+    expect(tf.requests).toEqual([]);
+  });
+});
+
+describe("countries and URLs across paths", () => {
+  it("keeps the issue's countries when it asks for a URL first, and takes a bare URL as the answer", async () => {
+    const { tf, linear, agent } = setup({}, ["US", "DE"]);
+    await agent.handle(created("checkout is broken\n\nCountries: JP"), linear);
+    expect(tf.requests).toEqual([]);
+    await agent.handle(prompted("<https://acme.com/checkout>"), linear);
+    expect(tf.requests.map((r) => `${r.url} ${r.proxy_config.country_code}`)).toEqual(["https://acme.com/checkout JP"]);
+  });
+
+  it("takes a bare URL with countries while waiting, but not chatter with a URL", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("checkout is broken"), linear);
+    await agent.handle(prompted("Fixed in https://github.com/acme/web/pull/12"), linear);
+    expect(tf.requests).toEqual([]);
+    await agent.handle(prompted("https://acme.com/checkout de, fr"), linear);
+    expect(countriesRun(tf)).toEqual(["DE", "FR"]);
+  });
+
+  it("keeps the issue's countries after a restart", async () => {
+    const { tf, linear, agent } = setup({}, ["US", "DE"]);
+    linear.issue = { id: "I", identifier: "ENG-1", title: "Bug", description: "URL: https://x.example\nCountries: JP, AU" };
+    await agent.handle(prompted("rerun"), linear);
+    expect(countriesRun(tf)).toEqual(["JP", "AU"]);
+  });
+
+  it("reads lower-case codes and names, and notes unsupported ones", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    tf.requests.length = 0;
+    await agent.handle(prompted("rerun de"), linear);
+    await agent.handle(prompted("rerun in Japan and UK"), linear);
+    expect(countriesRun(tf)).toEqual(["DE", "JP", "GB"]);
+    await agent.handle(prompted("rerun in Brazil"), linear);
+    expect(countriesRun(tf)).toHaveLength(3);
+    expect(bodies(linear, "response").at(-1)).toMatch(/^TinyFish proxies cover US GB CA DE FR JP AU; skipped Brazil\. Nothing was run/);
+    await agent.handle(prompted("rerun Germany and Brazil"), linear);
+    expect(bodies(linear, "thought").at(-1)).toMatch(/skipped Brazil\.$/);
+  });
+
+  it("uses only the comment that mentioned the agent", async () => {
+    const { tf, linear, agent } = setup({}, ["US"]);
+    await agent.handle(
+      created("URL: https://x.example", {
+        comment: { body: "@TinyFish check this from Japan" },
+      }),
+      linear,
+    );
+    expect(countriesRun(tf)).toEqual(["JP"]);
+  });
+});
+
+describe("capacity and shutdown", () => {
+  it("says when it waits for a free TinyFish slot", async () => {
+    const semaphore = new Semaphore(1);
+    const { linear, agent } = setup({ runMs: 5 }, ["US", "DE"], semaphore);
+    await agent.handle(created("URL: https://x.example"), linear);
+    expect(bodies(linear, "thought")).toContain("Waiting for a free TinyFish slot: other runs are using this account's concurrency limit.");
+  });
+
+  it("cancels runs on shutdown and tells the session to rerun", async () => {
+    const { tf, linear, agent } = setup({ runMs: 200 }, ["US"]);
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(20);
+    expect(await agent.shutdown()).toBe(1);
+    await run;
+    expect(tf.cancelled).toEqual(["run_1"]);
+    expect(bodies(linear, "error")).toEqual(['The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.']);
+    expect(linear.activities("response")).toEqual([]);
+  });
+});

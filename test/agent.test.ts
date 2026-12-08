@@ -203,7 +203,9 @@ describe("ReproAgent, prompted session", () => {
     const linear = new FakeLinear();
     linear.issue = { id: "i", identifier: "ENG-7", title: "t", description: "https://a.com" };
     await agentWith(tf.client).handle(prompted("thanks!"), linear);
-    expect(linear.activities().map((a) => a.type)).toEqual(["thought", "elicitation"]);
+    expect(linear.activities().map((a) => a.type)).toEqual(["response"]);
+    expect((linear.activities()[0] as { body: string }).body).toContain("`rerun`");
+    expect(tf.requests).toEqual([]);
   });
 });
 

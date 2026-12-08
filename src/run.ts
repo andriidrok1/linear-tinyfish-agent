@@ -27,22 +27,33 @@ export interface RunCountryOptions {
 /** A bit over TinyFish's 10-minute max_duration_seconds, so normal runs finish on their own. */
 export const RUN_TIMEOUT_MS = 12 * 60_000;
 
-/** Reads `iter` until it ends or `signal` aborts, even if the next event never comes. */
-async function* untilAborted<T>(iter: AsyncGenerator<T>, signal: AbortSignal): AsyncGenerator<T> {
+/**
+ * Reads `iter` until it ends or `signal` aborts, even if the next event never comes.
+ * An event that was already on its way when the read was abandoned goes to `onAbandoned`.
+ */
+async function* untilAborted<T>(iter: AsyncGenerator<T>, signal: AbortSignal, onAbandoned?: (value: T) => void): AsyncGenerator<T> {
   const aborted = new Promise<never>((_, reject) => {
     const fail = () => reject(signal.reason ?? new Error("aborted"));
     if (signal.aborted) fail();
     else signal.addEventListener("abort", fail, { once: true });
   });
   aborted.catch(() => {});
+  let pending: Promise<IteratorResult<T>> | undefined;
   try {
     for (;;) {
-      const next = await Promise.race([iter.next(), aborted]);
+      pending = iter.next();
+      const next = await Promise.race([pending, aborted]);
+      pending = undefined;
       if (next.done) return;
       yield next.value;
     }
   } finally {
-    void iter.return(undefined).catch(() => {});
+    if (pending) {
+      pending.then((r) => !r.done && onAbandoned?.(r.value), () => {});
+      void pending.finally(() => iter.return(undefined)).catch(() => {});
+    } else {
+      void iter.return(undefined).catch(() => {});
+    }
   }
 }
 
@@ -67,7 +78,9 @@ export async function runCountry(
   let runId: string | undefined;
   let complete: any;
   try {
-    for await (const ev of untilAborted(tinyfish.runSse(request, signal), signal)) {
+    // A STARTED that shows up after Stop still reaches onRunId, so the caller can cancel that run.
+    const late = (ev: TinyFishEvent) => ev.type === "STARTED" && opts.onRunId?.(ev.run_id as string);
+    for await (const ev of untilAborted(tinyfish.runSse(request, signal), signal, late)) {
       if (ev.type === "STARTED") {
         runId = ev.run_id as string;
         opts.onRunId?.(runId);
