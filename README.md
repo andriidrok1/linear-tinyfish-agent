@@ -62,27 +62,74 @@ Open `<PUBLIC_URL>/oauth/authorize` in the browser where you're logged into Line
 
 ### 5. Assign a bug
 
-Create an issue, then assign it to TinyFish (it's set as the delegate, you stay the assignee), or write `@TinyFish` in a comment. Something like this parses cleanly:
+Create an issue, then assign it to TinyFish (it's set as the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](examples/firefox-relay-premium.md) checks a real complaint: reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, while Relay's own API says Premium is sold in the US and not in Australia. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
 
-```markdown
-Customers say the sort dropdown on the product list does nothing.
+Title: `Relay Premium page shows only "Join the waitlist" and no price. Reproduce from US vs Australia`
 
-**URL:** https://www.saucedemo.com
+```
+Report
+Two public reviews say the Firefox Relay Premium page shows only "Join the Waitlist"
+buttons and no price:
+- https://yeymail.com/blog/firefox-relay-limits (checked 2026-08-14)
+- https://dbotmaker.io/review/firefox-relay (checked November 2026)
+Neither says which country they checked from.
 
-## Steps to reproduce
-1. Log in with username `problem_user` and password `secret_sauce`
-2. On the products page, open the sort dropdown
-3. Choose "Price (low to high)"
+Relay's own runtime API says Premium is sold in the US ($1.99/mo) and Germany (€1.99/mo),
+and not in Australia or Japan:
+https://relay.firefox.com/api/v1/runtime_data
+The FAQ lists the same countries: https://relay.firefox.com/faq/
+Related: mozilla/fx-private-relay#6262 (user asks why Australia is excluded).
 
-**Expected:** products are sorted by price, cheapest first
-**Actual:** the order doesn't change
+URL
+https://relay.firefox.com/premium/
 
-Countries: US, DE
+Steps
+1. Open https://relay.firefox.com/premium/ in a fresh browser session.
+2. Wait for the page to finish loading (prices load client-side).
+3. Scroll to the plans table ("Protect your identity (and your inbox) with Firefox Relay").
+4. For each paid plan (Email protection, Email & phone protection, Add VPN protection),
+   note the price and currency, and whether the button says "Get…" or "Join the Waitlist".
+5. Switch between monthly and yearly billing if a toggle is shown, and note both prices.
+6. Read the "Relay Premium is available in…" sentence on the page.
+Do not click any purchase or waitlist button and do not fill in any form.
+
+Expected
+- US: prices shown for all three paid plans, buttons let you subscribe.
+- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only
+  (phone masking is US/CA/PR only).
+- Australia: waitlist only, no prices (Australia is not in the supported list).
+
+Actual (as reported)
+Waitlist buttons and no price, country unknown.
+
+Countries to test
+US, AU. Follow-up: DE.
+
+Report back per country: verdict (reproduced / not reproduced / expected by design),
+the price and currency or "no price", button labels, number of steps, run cost.
 ```
 
-(saucedemo.com is Sauce Labs' public practice shop with deliberate bugs for `problem_user`, so it's a demo target, not a real outage.)
+The agent runs US and AU (DE is left for a `rerun DE` follow-up) and is told to read the buttons, not press them: no Get, no Join, no forms.
 
-Recognized labels are case-insensitive and can be headings, bold or plain `Label:` lines: URL / Link, Steps to reproduce / Steps / Repro, Expected, Actual / Observed, Countries / Regions / Test from. If there's no URL anywhere, the agent asks for one.
+Recognized labels are case-insensitive and can be headings, bold, plain `Label:` lines or a label alone on its own line, with an optional note in brackets (`Actual (as reported)`): URL / Link, Steps to reproduce / Steps / Repro, Expected, Actual / Observed, Countries / Countries to test / Regions / Test from. Anything after "Follow-up" in the countries line is skipped. Wrapped, indented lines join the step above them. If there's no URL anywhere, the agent asks for one.
+
+## Smoke test without Linear
+
+`npm run smoke` sends a bug straight to TinyFish through the same code the agent uses (goal, `output_schema`, proxy, concurrency limit), prints every SSE event as it arrives, then prints the exact Markdown the agent would post to Linear. The raw `COMPLETE` payload, the `GET /v1/runs/{id}` body, step counts and cost go to a JSON file in `./smoke-out/` (gitignored). It reads `TINYFISH_API_KEY` from `.env`.
+
+```bash
+# print the request bodies, call nothing
+npm run smoke -- --input examples/firefox-relay-premium.json --dry-run
+
+# live run, US and AU (costs roughly $0.15 per country at $0.016 per step)
+npm run smoke -- --input examples/firefox-relay-premium.json
+
+# parse a Markdown issue the way the agent does, or build one from flags
+npm run smoke -- --issue examples/firefox-relay-premium.md --countries DE
+npm run smoke -- --url https://example.com --step "Open the page" --expected "..." --actual "..." --countries US,JP
+```
+
+Ctrl-C cancels the open TinyFish runs. `--concurrency` overrides `TINYFISH_CONCURRENCY`.
 
 ## Environment
 
@@ -106,6 +153,7 @@ Create a service from the repo. Railway runs `npm run build` and `npm start` and
 ```bash
 npm test        # vitest, everything external is mocked
 npm run build   # tsc to dist/
+npm run smoke -- --input examples/firefox-relay-premium.json --dry-run
 ```
 
 Code layout:
@@ -115,9 +163,11 @@ Code layout:
 - `src/oauth.ts`: install flow, token file, refresh
 - `src/parse.ts`: issue text and `promptContext` to a bug report
 - `src/agent.ts`: session flow, TinyFish events to Linear activities
-- `src/repro.ts`: TinyFish goal, output schema, final report
+- `src/repro.ts`: TinyFish goal, request body, output schema, final report
+- `src/run.ts`: one TinyFish run per country (stream, COMPLETE, step count), shared by the agent and the smoke script
 - `src/tinyfish.ts`: TinyFish API client and SSE parser
 - `src/linear.ts`: the few Linear calls the agent makes
+- `scripts/smoke.ts`: `npm run smoke`, the TinyFish path without Linear
 
 ## Limits and known gaps
 

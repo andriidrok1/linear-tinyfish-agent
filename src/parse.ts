@@ -43,16 +43,25 @@ const SECTION_LABELS: [Section, RegExp][] = [
   ["expected", /^expected( behaviou?r| result)?$/i],
   ["actual", /^(actual|observed|what happens)( behaviou?r| result)?$/i],
   ["url", /^(url|link|page|site|where)$/i],
-  ["countries", /^(countries|country|regions?|locations?|test from|geo)$/i],
+  ["countries", /^(countries|country|regions?|locations?|test from|geo|(countries|regions) to test( from)?|test countries)$/i],
 ];
 
-/** "## Steps to reproduce", "**Expected:** foo", "Actual: bar" -> [section, rest of line] */
+/** Sections that hold one short value. They end at the first blank line after it. */
+const ONE_PARAGRAPH: Section[] = ["url", "countries"];
+
+/**
+ * "## Steps to reproduce", "**Expected:** foo", "Actual: bar", or a label alone on its line
+ * ("Steps", "Actual (as reported)") -> [section, rest of line]
+ */
 function matchHeader(line: string): [Section, string] | undefined {
-  const cleaned = line.replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)?/, "").replace(/[*_]/g, "").trim();
+  const cleaned = line
+    .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)?/, "")
+    .replace(/[*_]/g, "")
+    .trim()
+    // "Actual (as reported):" -> "Actual:"
+    .replace(/^([A-Za-z][A-Za-z ]{0,40}?)\s*\([^()]{0,40}\)\s*(?=:|$)/, "$1");
   const m = cleaned.match(/^([A-Za-z][A-Za-z ]{0,40}?)\s*(?::\s*(.*))?$/);
   if (!m) return undefined;
-  const isHeading = /^\s*#{1,6}\s/.test(line) || /^\s*(\*\*|__)/.test(line);
-  if (m[2] === undefined && !isHeading) return undefined; // plain sentence, not a label
   const hit = SECTION_LABELS.find(([, re]) => re.test(m[1].trim()));
   return hit ? [hit[0], (m[2] ?? "").trim()] : undefined;
 }
@@ -62,6 +71,8 @@ const URL_RE = /https?:\/\/[^\s<>()[\]"'`]+/;
 function firstUrl(text: string): string | undefined {
   return text.match(URL_RE)?.[0].replace(/[.,;:!?]+$/, "");
 }
+
+const LIST_ITEM = /^\s*(\d+[.)]|[-*+])\s+/;
 
 /** Parses the issue description (Markdown) into the fields a repro needs. */
 export function parseBugReport(title: string, description: string, extraText = ""): BugReport {
@@ -73,19 +84,30 @@ export function parseBugReport(title: string, description: string, extraText = "
       current = header[0];
       sections[current] ??= [];
       if (header[1]) sections[current]!.push(header[1]);
-    } else if (current && line.trim()) {
-      sections[current]!.push(line.trim());
+      continue;
+    }
+    if (!current || /^\s*(```|~~~)/.test(line)) continue;
+    const lines = sections[current]!;
+    if (!line.trim()) {
+      if (ONE_PARAGRAPH.includes(current) && lines.length) current = undefined;
+      continue;
+    }
+    // An indented line that isn't a new list item continues the previous one (wrapped step).
+    if (/^\s+\S/.test(line) && !LIST_ITEM.test(line) && lines.length) {
+      lines[lines.length - 1] += " " + line.trim();
+    } else {
+      lines.push(line.trim());
     }
   }
 
   const join = (s?: string[]) => (s?.length ? s.join("\n").trim() : undefined);
   const steps = (sections.steps ?? [])
-    .map((l) => l.replace(/^(\d+[.)]|[-*+])\s+/, "").trim())
+    .map((l) => l.replace(LIST_ITEM, "").trim())
     .filter(Boolean);
 
-  const countries = parseCountries(
-    [join(sections.countries) ?? "", extraText].join("\n"),
-  );
+  // "US, AU. Follow-up: DE." means test US and AU now; DE is for a later rerun.
+  const countryText = (sections.countries ?? []).map((l) => l.replace(/\bfollow[- ]?ups?\b[\s\S]*$/i, "")).join("\n");
+  const countries = parseCountries([countryText, extraText].join("\n"));
 
   return {
     title: title.trim(),

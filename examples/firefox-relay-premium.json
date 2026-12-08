@@ -1,0 +1,16 @@
+{
+  "title": "Relay Premium page shows only \"Join the waitlist\" and no price. Reproduce from US vs Australia",
+  "url": "https://relay.firefox.com/premium/",
+  "steps": [
+    "Open https://relay.firefox.com/premium/ in a fresh browser session.",
+    "Wait for the page to finish loading (prices load client-side).",
+    "Scroll to the plans table (\"Protect your identity (and your inbox) with Firefox Relay\").",
+    "For each paid plan (Email protection, Email & phone protection, Add VPN protection), note the price and currency, and whether the button says \"Get…\" or \"Join the Waitlist\".",
+    "Switch between monthly and yearly billing if a toggle is shown, and note both prices.",
+    "Read the \"Relay Premium is available in…\" sentence on the page.",
+    "Do not click any purchase or waitlist button and do not fill in any form."
+  ],
+  "expected": "- US: prices shown for all three paid plans, buttons let you subscribe.\n- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only (phone masking is US/CA/PR only).\n- Australia: waitlist only, no prices (Australia is not in the supported list).",
+  "actual": "Waitlist buttons and no price, country unknown.",
+  "countries": ["US", "AU"]
+}

@@ -1,4 +1,5 @@
 import type { BugReport } from "./parse.js";
+import type { RunRequest } from "./tinyfish.js";
 
 /** TinyAgent list price per step, https://www.tinyfish.ai/pricing (pay-as-you-go). */
 export const PRICE_PER_STEP_USD = 0.016;
@@ -23,6 +24,9 @@ export interface ReproResult {
   evidence: string;
 }
 
+/** Multi-line text goes under its label, one-liners stay on the label's line. */
+const block = (text: string) => (text.includes("\n") ? `\n${text}` : ` ${text}`);
+
 export function buildGoal(bug: BugReport): string {
   const steps = bug.steps.length
     ? bug.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")
@@ -31,13 +35,27 @@ export function buildGoal(bug: BugReport): string {
     "You are a QA engineer trying to reproduce a bug report on a live website.",
     `Bug: ${bug.title}`,
     `Steps to reproduce:\n${steps}`,
-    `Expected behavior: ${bug.expected ?? "not stated"}`,
-    `Reported actual behavior: ${bug.actual ?? "not stated, infer it from the title"}`,
+    `Expected behavior:${block(bug.expected ?? "not stated")}`,
+    `Reported actual behavior:${block(bug.actual ?? "not stated, infer it from the title")}`,
     "Follow the steps the way a normal visitor would. Do not pay for anything, do not submit real personal data, and do not create accounts unless a step says to.",
+    'Do not click purchase, subscribe or waitlist buttons (such as "Get", "Buy", "Subscribe" or "Join the waitlist") and do not fill in or submit any form, unless a step explicitly tells you to. Read the labels instead.',
     "Stop as soon as you can tell whether the reported behavior happens.",
     "Set reproduced to true only if you saw the reported actual behavior yourself.",
     "In observed, describe what you actually saw, including exact error text. In evidence, quote on-page text or the URL that proves it.",
   ].join("\n\n");
+}
+
+/** The body of POST /v1/automation/run-sse for one country. */
+export function buildRunRequest(bug: BugReport, country: string): RunRequest {
+  if (!bug.url) throw new Error("bug report has no URL");
+  return {
+    url: bug.url,
+    goal: buildGoal(bug),
+    browser_profile: "stealth",
+    proxy_config: { enabled: true, country_code: country },
+    output_schema: OUTPUT_SCHEMA,
+    agent_config: { max_duration_seconds: 600 },
+  };
 }
 
 export interface CountryOutcome {
@@ -59,6 +77,11 @@ const fmtCost = (steps?: number | null) =>
 export function verdictLabel(o: CountryOutcome): string {
   if (!o.ok || !o.result) return "Run failed";
   return o.result.reproduced ? "Reproduced" : "Not reproduced";
+}
+
+/** The `error` activity body when no country finished. */
+export function formatAllFailed(outcomes: CountryOutcome[]): string {
+  return `TinyFish couldn't finish any run.\n\n${outcomes.map((o) => `- ${o.country}: ${o.error}`).join("\n")}\n\nReply "rerun" to try again.`;
 }
 
 /** The final `response` activity body. */

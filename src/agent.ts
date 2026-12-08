@@ -1,6 +1,7 @@
 import type { AgentLinear, PlanStep } from "./linear.js";
 import { parseBugReport, parseCountries, readPromptContext, type BugReport } from "./parse.js";
-import { asReproResult, buildGoal, formatReport, OUTPUT_SCHEMA, verdictLabel, type CountryOutcome } from "./repro.js";
+import { formatAllFailed, formatReport, verdictLabel, type CountryOutcome } from "./repro.js";
+import { runCountry } from "./run.js";
 import type { Semaphore, TinyFishClient } from "./tinyfish.js";
 
 /**
@@ -197,10 +198,7 @@ export class ReproAgent {
       await pushPlan();
 
       if (outcomes.every((o) => !o.ok)) {
-        await linear.activity(sessionId, {
-          type: "error",
-          body: `TinyFish couldn't finish any run.\n\n${outcomes.map((o) => `- ${o.country}: ${o.error}`).join("\n")}\n\nReply "rerun" to try again.`,
-        });
+        await linear.activity(sessionId, { type: "error", body: formatAllFailed(outcomes) });
       } else {
         await linear.activity(sessionId, { type: "response", body: formatReport(bug, outcomes) });
       }
@@ -216,76 +214,32 @@ export class ReproAgent {
     linear: AgentLinear,
     throttle: ProgressThrottle,
   ): Promise<CountryOutcome> {
-    const started = this.now();
     const abort = new AbortController();
     state.aborts.push(abort);
-    let runId: string | undefined;
-    try {
-      let complete: any;
-      const stream = this.deps.tinyfish.runSse(
-        {
-          url: state.bug.url!,
-          goal: buildGoal(state.bug),
-          browser_profile: "stealth",
-          proxy_config: { enabled: true, country_code: country },
-          output_schema: OUTPUT_SCHEMA,
-          agent_config: { max_duration_seconds: 600 },
-        },
-        abort.signal,
-      );
-      for await (const ev of stream) {
-        if (ev.type === "STARTED") {
-          runId = ev.run_id as string;
-          state.runIds.add(runId);
-        } else if (ev.type === "STREAMING_URL") {
+    const { outcome } = await runCountry(this.deps.tinyfish, state.bug, country, {
+      signal: abort.signal,
+      now: this.now,
+      log: this.log,
+      onRunId: (id) => state.runIds.add(id),
+      onEvent: async (ev) => {
+        if (ev.type === "STREAMING_URL") {
           await linear
             .addExternalUrl(sessionId, `Live browser · ${country}`, ev.streaming_url as string)
             .catch((e) => this.log("could not add external URL", e));
         } else if (ev.type === "PROGRESS") {
-          if (state.stopped) break;
+          if (state.stopped) return false;
           const purpose = String(ev.purpose ?? "").trim();
           if (purpose && throttle.shouldPost(country, purpose)) {
             await linear
               .activity(sessionId, { type: "action", action: `Browsing from ${country}`, parameter: purpose })
               .catch((e) => this.log("could not post progress", e));
           }
-        } else if (ev.type === "COMPLETE") {
-          complete = ev;
-          break;
         }
-        // HEARTBEAT and anything unknown: ignore.
-      }
-
-      if (!complete) return { country, runId, ok: false, error: "the stream ended before TinyFish sent COMPLETE" };
-      if (complete.status !== "COMPLETED") {
-        const why = [complete.error, complete.help_message].filter(Boolean).join(" ");
-        return { country, runId, ok: false, error: `run ${String(complete.status).toLowerCase()}${why ? `: ${why}` : ""}` };
-      }
-      const result = asReproResult(complete.result);
-      const stats = await this.runStats(runId, started);
-      if (!result) {
-        return { country, runId, ok: false, error: `TinyFish returned an unexpected result: ${JSON.stringify(complete.result).slice(0, 300)}`, ...stats };
-      }
-      this.log(`${country}: ${verdictLabel({ country, ok: true, result })}`);
-      return { country, runId, ok: true, result, ...stats };
-    } catch (err) {
-      if (abort.signal.aborted) return { country, runId, ok: false, error: "stopped by user" };
-      return { country, runId, ok: false, error: errMessage(err) };
-    }
-  }
-
-  /** COMPLETE doesn't carry a step count, so ask GET /v1/runs/{id} for it. */
-  private async runStats(runId: string | undefined, started: number): Promise<{ steps: number | null; durationMs: number }> {
-    let durationMs = this.now() - started;
-    if (!runId) return { steps: null, durationMs };
-    try {
-      const run = await this.deps.tinyfish.getRun(runId);
-      if (run.started_at && run.finished_at) durationMs = Date.parse(run.finished_at) - Date.parse(run.started_at);
-      return { steps: run.num_of_steps ?? null, durationMs };
-    } catch (e) {
-      this.log(`could not read run ${runId}`, e);
-      return { steps: null, durationMs };
-    }
+        // STARTED is handled by onRunId; HEARTBEAT and anything unknown: ignore.
+      },
+    });
+    if (outcome.ok) this.log(`${country}: ${verdictLabel(outcome)}`);
+    return outcome;
   }
 
   private async stop(state: SessionState | undefined): Promise<number> {
