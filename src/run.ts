@@ -20,6 +20,30 @@ export interface RunCountryOptions {
   onEvent?: (ev: TinyFishEvent) => boolean | void | Promise<boolean | void>;
   onRunId?: (runId: string) => void;
   log?: (msg: string, err?: unknown) => void;
+  /** Hard limit for the whole run, heartbeats or not. TinyFish's own cap is 10 min (agent_config). */
+  timeoutMs?: number;
+}
+
+/** A bit over TinyFish's 10-minute max_duration_seconds, so normal runs finish on their own. */
+export const RUN_TIMEOUT_MS = 12 * 60_000;
+
+/** Reads `iter` until it ends or `signal` aborts, even if the next event never comes. */
+async function* untilAborted<T>(iter: AsyncGenerator<T>, signal: AbortSignal): AsyncGenerator<T> {
+  const aborted = new Promise<never>((_, reject) => {
+    const fail = () => reject(signal.reason ?? new Error("aborted"));
+    if (signal.aborted) fail();
+    else signal.addEventListener("abort", fail, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    for (;;) {
+      const next = await Promise.race([iter.next(), aborted]);
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    void iter.return(undefined).catch(() => {});
+  }
 }
 
 /**
@@ -36,10 +60,14 @@ export async function runCountry(
   const log = opts.log ?? (() => {});
   const started = now();
   const request = buildRunRequest(bug, country);
+  const timeoutMs = opts.timeoutMs ?? RUN_TIMEOUT_MS;
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error("timeout")), timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal;
   let runId: string | undefined;
   let complete: any;
   try {
-    for await (const ev of tinyfish.runSse(request, opts.signal)) {
+    for await (const ev of untilAborted(tinyfish.runSse(request, signal), signal)) {
       if (ev.type === "STARTED") {
         runId = ev.run_id as string;
         opts.onRunId?.(runId);
@@ -70,7 +98,14 @@ export async function runCountry(
     return { request, complete, run, outcome: { country, runId, ok: true, result, ...stats } };
   } catch (err) {
     if (opts.signal?.aborted) return { request, complete, outcome: { country, runId, ok: false, error: "stopped by user" } };
+    if (deadline.signal.aborted) {
+      if (runId) await tinyfish.cancelRun(runId).catch((e) => log(`cancel ${runId} after timeout failed`, e));
+      const error = `TinyFish sent no result after ${Math.round(timeoutMs / 60_000) || "<1"} min, so the run was cancelled`;
+      return { request, complete, outcome: { country, runId, ok: false, error, durationMs: now() - started } };
+    }
     return { request, complete, outcome: { country, runId, ok: false, error: err instanceof Error ? err.message : String(err) } };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

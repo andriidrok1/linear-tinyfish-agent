@@ -29,9 +29,39 @@ export type TinyFishEvent =
   | { type: string; [key: string]: unknown };
 
 export class TinyFishError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly status?: number) {
     super(message);
   }
+}
+
+/** Every http(s) URL in a JSON value, e.g. an "Add money" link in error.details. */
+function urlsIn(value: unknown): string[] {
+  if (typeof value === "string") return value.match(/https?:\/\/[^\s"'<>)\]]+/g) ?? [];
+  if (value && typeof value === "object") return Object.values(value).flatMap(urlsIn);
+  return [];
+}
+
+/**
+ * The error text shown in Linear: message, code, help text and any link TinyFish sent
+ * (402 "wallet empty" carries an Add money link), so the reader knows what to do next.
+ */
+export function tinyFishErrorText(status: number, body: any): { message: string; code?: string } {
+  const err = body?.error && typeof body.error === "object" ? body.error : body ?? {};
+  const code: string | undefined = typeof err.code === "string" ? err.code : undefined;
+  const base = (typeof err.message === "string" && err.message) || (typeof body?.error === "string" && body.error) || `TinyFish HTTP ${status}`;
+  const help = [err.help_message, err.help, typeof err.details === "string" ? err.details : undefined].filter((x) => typeof x === "string" && x);
+  const links = [...new Set(urlsIn([err.details, err.help_url, err.help_message, body?.help_url]))];
+  const linkText = links.map((u) => (status === 402 || /CREDIT|BALANCE|WALLET|PAYMENT/i.test(code ?? "") ? `[Add money](${u})` : u));
+  const parts = [`${base}${code ? ` (${code})` : ""}.`, ...help, ...linkText];
+  return { message: parts.join(" ").replace(/\.\./g, "."), code };
+}
+
+const RETRYABLE_CODES = new Set(["SERVICE_BUSY", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"]);
+
+export interface TinyFishClientOptions {
+  /** Waits before each retry of a 429 / SERVICE_BUSY. */
+  retryDelaysMs?: number[];
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** Splits an SSE byte stream into parsed `data:` JSON payloads. */
@@ -67,53 +97,67 @@ function parseBlock(block: string): TinyFishEvent | undefined {
 }
 
 export class TinyFishClient {
+  private retryDelaysMs: number[];
+  private sleep: (ms: number) => Promise<void>;
+
   constructor(
     private apiKey: string,
     private fetchImpl: typeof fetch = fetch,
     private base = TINYFISH_BASE,
-  ) {}
+    opts: TinyFishClientOptions = {},
+  ) {
+    this.retryDelaysMs = opts.retryDelaysMs ?? [2000, 6000];
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
 
   private headers() {
     return { "X-API-Key": this.apiKey, "Content-Type": "application/json" };
   }
 
-  private async fail(res: Response): Promise<never> {
+  private async error(res: Response): Promise<TinyFishError> {
     const body: any = await res.json().catch(() => ({}));
-    throw new TinyFishError(body?.error?.message ?? `TinyFish HTTP ${res.status}`, body?.error?.code);
+    const { message, code } = tinyFishErrorText(res.status, body);
+    return new TinyFishError(message, code, res.status);
+  }
+
+  /** fetch that retries 429 and SERVICE_BUSY a couple of times, then throws a TinyFishError. */
+  private async call(path: string, init: RequestInit): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      const res = await this.fetchImpl(`${this.base}${path}`, init);
+      if (res.ok) return res;
+      const err = await this.error(res);
+      const retryable = res.status === 429 || RETRYABLE_CODES.has(err.code ?? "");
+      if (!retryable || attempt >= this.retryDelaysMs.length || init.signal?.aborted) throw err;
+      await this.sleep(this.retryDelaysMs[attempt]);
+      if (init.signal?.aborted) throw err;
+    }
   }
 
   /** POST /v1/automation/run-sse and yield events until the stream ends. */
   async *runSse(req: RunRequest, signal?: AbortSignal): AsyncGenerator<TinyFishEvent> {
-    const res = await this.fetchImpl(`${this.base}/v1/automation/run-sse`, {
+    const res = await this.call("/v1/automation/run-sse", {
       method: "POST",
       headers: { ...this.headers(), Accept: "text/event-stream" },
       body: JSON.stringify(req),
       signal,
     });
-    if (!res.ok || !res.body) await this.fail(res);
-    yield* parseSse(res.body!);
+    if (!res.body) throw new TinyFishError("TinyFish returned an empty stream");
+    yield* parseSse(res.body);
   }
 
   /** GET /v1/runs/{id}. Used after COMPLETE for num_of_steps, which the SSE event doesn't carry. */
   async getRun(runId: string): Promise<{ num_of_steps: number | null; started_at: string | null; finished_at: string | null }> {
-    const res = await this.fetchImpl(`${this.base}/v1/runs/${encodeURIComponent(runId)}?screenshots=none&html=none`, {
-      headers: this.headers(),
-    });
-    if (!res.ok) await this.fail(res);
+    const res = await this.call(`/v1/runs/${encodeURIComponent(runId)}?screenshots=none&html=none`, { headers: this.headers() });
     return res.json() as any;
   }
 
   async cancelRun(runId: string): Promise<void> {
-    const res = await this.fetchImpl(`${this.base}/v1/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: "POST",
-      headers: this.headers(),
-    });
-    if (!res.ok) await this.fail(res);
+    await this.call(`/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: this.headers() });
   }
 
   /** POST /v1/monitors, a Page Monitor (fetch). https://docs.tinyfish.ai/tinymonitor/api-reference */
   async createPageMonitor(input: { url: string; name: string; purpose: string; schedule_cron: string }): Promise<{ id: string }> {
-    const res = await this.fetchImpl(`${this.base}/v1/monitors`, {
+    const res = await this.call("/v1/monitors", {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
@@ -124,7 +168,6 @@ export class TinyFishClient {
         purpose: input.purpose.slice(0, 2000),
       }),
     });
-    if (!res.ok) await this.fail(res);
     const body: any = await res.json();
     return { id: body.monitor.id };
   }
@@ -133,7 +176,14 @@ export class TinyFishClient {
 /** Limits how many TinyAgent runs are open at once (pay-as-you-go accounts get 2). */
 export class Semaphore {
   private waiting: (() => void)[] = [];
-  constructor(private free: number) {}
+  constructor(private free: number) {
+    if (!Number.isInteger(free) || free < 1) throw new Error(`Semaphore size must be a positive integer, got ${free}`);
+  }
+
+  /** True when the next run() would have to wait for a slot. */
+  get full(): boolean {
+    return this.free === 0;
+  }
 
   async run<T>(fn: () => Promise<T>): Promise<T> {
     if (this.free > 0) this.free--;
