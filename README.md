@@ -11,56 +11,77 @@ The job here is one most developers dislike: a customer reports a bug, nobody on
 ## What happens when you assign an issue
 
 1. Linear sends an `AgentSessionEvent` webhook. The server checks the signature, answers 200 right away and works in the background.
-2. A `thought` goes up within a second or two, then the issue moves to the team's first "started" state.
-3. The issue is parsed for a URL, steps, expected and actual behavior, and countries (`Countries: DE, US`). No countries means `DEFAULT_COUNTRIES` (US and DE).
-4. The session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section says the behavior is by design in that country), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote. The goal tells TinyFish which country its proxy is in. At most 2 runs are open at once, the default TinyFish account limit.
-5. Each live browser link is added to the session as "Live browser · DE". TinyFish progress events show up as `action` activities prefixed with the country flag, e.g. "🇺🇸 Extract pricing plans…". Repeats and bursts are dropped, and each country posts at most 8.
-6. When the runs finish, one `response` sized for a single screen: a headline ("**Only happens in Australia, and that's by design.** Works in the US."), a table with verdict, what TinyFish saw, steps, time and cost per country, a total line, and per-country details (observed, steps, evidence, run id) in Linear collapsible sections (`+++ Title` ... `+++`). If every run failed you get an `error` instead, with the reason. `npm run report -- smoke-out/<file>.json` re-renders a saved smoke run without calling TinyFish.
+2. A `thought` ("Reading the bug report.") goes up within a second or two.
+3. The issue is parsed for a URL, steps, expected and actual behavior, and countries (`Countries: DE, US`). The URL comes from a `URL:`/`Page:` label first, then the comment that mentioned the agent, then the title, then the rest of the description; Linear links and images are skipped. No countries means `DEFAULT_COUNTRIES` (US and DE). Countries TinyFish has no proxy in (Brazil, EU...) are skipped with a note.
+4. No URL, or a URL TinyFish can't reach (localhost, `10.*`, `192.168.*`, `*.local`, `*.internal`): the agent asks for a public URL and stops there. The issue isn't moved.
+5. With a URL, the issue moves to the team's first "started" state and the session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section says the behavior is by design in that country), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote. The goal tells TinyFish which country its proxy is in, includes the raw description when steps, expected or actual is missing, and adds the mention comment as "Requester's note". It always ends with rules the issue can't override: no purchases, no forms, no waitlist buttons, no accounts. At most 2 runs are open at once (the default TinyFish account limit); a country waiting for a slot says so. Each run has a hard 12 minute limit.
+6. Each live browser link is added to the session as "Live browser · DE". TinyFish progress events show up as `action` activities prefixed with the country flag, e.g. "🇺🇸 Extract pricing plans…". Repeats and bursts are dropped, and each country posts at most 8.
+7. When the runs finish, one `response` sized for a single screen: a headline ("**Only happens in Australia, and that's by design.** Works in the US."), a table with verdict, what TinyFish saw, steps, time and cost per country, a total line, and per-country details (observed, steps, evidence, run id) in Linear collapsible sections (`+++ Title` ... `+++`). If every run failed you get an `error` instead, with the reason (a 402 includes TinyFish's Add money link). `npm run report -- smoke-out/<file>.json` re-renders a saved smoke run without calling TinyFish.
 
-Follow-ups in the same thread:
+### Commands in the thread
 
-- `rerun` runs again with the same countries. `rerun JP GB` (or "try from Japan") uses those instead.
-- `watch this daily` creates a TinyFish Page Monitor on the URL, checked at 09:00 UTC, and replies with its id.
-- Stop (the Linear stop button) cancels the TinyFish runs and posts nothing more.
+The agent only starts paid work when a reply begins with a command. Anything else ("thanks", "is this US only?", "fixed in #123") gets the command list and no run.
+
+- `rerun [countries] [url]`: runs again. `rerun JP GB`, `rerun de`, `rerun in Japan and UK` pick countries; `rerun https://staging.example.com` tests that URL from now on. `retry`, `run`, `try` and `check` work the same.
+- When the agent asked for a URL, a reply that is just the link (and optionally countries, `https://example.com/checkout DE US`) also starts the run.
+- `watch this daily` (or anything starting with `watch`/`monitor`): creates one TinyFish Page Monitor on the URL, checked at 09:00 UTC, and replies with its id. Delete it in the TinyFish dashboard (https://agent.tinyfish.ai/monitor) to stop it.
+- `stop` or `cancel` (or the Linear stop button): cancels the TinyFish runs and posts nothing more.
 
 ## Setup
 
-You need Node 24+, a Linear workspace where you are an admin, and a TinyFish API key.
+You need:
 
-### 1. Start the server and a tunnel
+- Node 22.12 or newer (`nvm use` picks the version in `.nvmrc`)
+- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) for a public HTTPS address while running locally (or deploy to Railway, below)
+- a Linear workspace where you are an admin
+- a TinyFish API key
+
+The order matters: the tunnel address goes into both `.env` and the Linear app, and the server has to be running before you authorize, because Linear redirects back to it.
+
+### 1. Start a tunnel (terminal 1)
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+Use the same port as `PORT` in `.env` (default 3000). cloudflared prints a `https://<random>.trycloudflare.com` address; keep this terminal open. The quick-tunnel address changes every time cloudflared restarts, and then `.env` and the Linear app both need the new one.
+
+### 2. Configure
 
 ```bash
 npm install
 cp .env.example .env
-cloudflared tunnel --url http://localhost:3000
 ```
 
-cloudflared prints a `https://<random>.trycloudflare.com` address. Put it in `.env` as `PUBLIC_URL`. The quick-tunnel address changes every time you restart cloudflared, so you'd have to update the Linear app too.
+Put the tunnel address in `.env` as `PUBLIC_URL` (with `https://`, no trailing slash).
 
-### 2. Create the Linear OAuth app
+### 3. Create the Linear OAuth app
 
 In Linear go to Settings > API > OAuth applications > Create new (direct link: https://linear.app/settings/api/applications/new).
 
 - Application name: `TinyFish`. This is the name people type after `@`, so keep it short.
 - Developer name and URL: anything real, they're only shown on the install screen.
-- Callback URLs: `<PUBLIC_URL>/oauth/callback`
-- Turn on Webhooks. Webhook URL: `<PUBLIC_URL>/webhook`
-- Under the webhook event categories tick Agent session events (it's at the bottom). Inbox notifications and Permission changes are optional; the server logs and ignores them.
-- Save. Copy the client ID, client secret and the webhook signing secret into `.env` as `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET`.
+- Redirect URIs: `<PUBLIC_URL>/oauth/callback`
+- Turn on the Webhooks toggle. Webhook URL: `<PUBLIC_URL>/webhook`
+- Under App events tick Agent session events. Without it nothing ever arrives. Inbox notifications and Permission changes are optional; the server logs and ignores them.
+- Public toggle: only needed to install the app into a workspace other than the one that owns it.
+- Save. Copy the client ID, the client secret and the Webhook signing secret into `.env` as `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET`.
 
-### 3. Add the TinyFish key
+### 4. Add the TinyFish key
 
 Create a key at https://agent.tinyfish.ai/api-keys and set `TINYFISH_API_KEY`. TinyAgent steps are paid from the TinyFish wallet; new accounts start with $8.
 
-### 4. Run and install
+### 5. Run the server (terminal 2), then install
 
 ```bash
 npm run dev
 ```
 
-Open `<PUBLIC_URL>/oauth/authorize` in the browser where you're logged into Linear and approve. The app installs with `actor=app` and the scopes `read,write,app:assignable,app:mentionable`, and the token is saved to `TOKEN_STORE_PATH` (default `./data/tokens.json`). Tokens last 24 hours; the server refreshes them on its own.
+If something in `.env` is missing or wrong, the server lists every problem and exits. Once it prints `listening on :3000`, open `<PUBLIC_URL>/oauth/authorize` in the browser where you're logged into Linear and approve. The app installs with `actor=app` and the scopes `read,write,app:assignable,app:mentionable`, and the token is saved to `TOKEN_STORE_PATH` (default `./data/tokens.json`). Tokens last 24 hours; the server refreshes them on its own.
 
-### 5. Assign a bug
+`npm run dev` restarts on every file save, and a restart cancels the TinyFish runs in flight (the session gets a "server restarted, reply rerun" message). For a demo where you won't touch the code, `npm run build && npm start` is steadier.
+
+### 6. Assign a bug
 
 Create an issue, then assign it to TinyFish (it's set as the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](examples/firefox-relay-premium.md) checks a real complaint: reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, while Relay's own API says Premium is sold in the US and not in Australia. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
 
@@ -97,10 +118,11 @@ Expected
 - US: prices shown for all three paid plans, buttons let you subscribe.
 - Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only
   (phone masking is US/CA/PR only).
-- Australia: waitlist only, no prices (Australia is not in the supported list).
+- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold
+  in Australia, so a waitlist there is expected behavior, not the bug.
 
 Actual (as reported)
-Waitlist buttons and no price, country unknown.
+Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.
 
 Countries to test
 US, AU. Follow-up: DE.
@@ -111,7 +133,7 @@ the price and currency or "no price", button labels, number of steps, run cost.
 
 The agent runs US and AU (DE is left for a `rerun DE` follow-up) and is told to read the buttons, not press them: no Get, no Join, no forms.
 
-Recognized labels are case-insensitive and can be headings, bold, plain `Label:` lines or a label alone on its own line, with an optional note in brackets (`Actual (as reported)`): URL / Link, Steps to reproduce / Steps / Repro, Expected, Actual / Observed, Countries / Countries to test / Regions / Test from. Anything after "Follow-up" in the countries line is skipped. Wrapped, indented lines join the step above them. If there's no URL anywhere, the agent asks for one.
+Recognized labels are case-insensitive and can be headings, bold, plain `Label:` lines or a label alone on its own line, with an optional note in brackets (`Actual (as reported)`) and emoji in front (`## 🐛 Steps`): URL / Link / Page, Steps to reproduce (the bug) / Steps / Repro / To Reproduce, Expected (behavior/result), Actual / Observed / Current behavior, Countries / Countries to test / Regions / Test from. Any other heading or bold-only line ends a section, and nothing inside code fences is parsed. Anything after "Follow-up" in the countries line is skipped. Wrapped, indented lines join the step above them. If there's no URL anywhere, the agent asks for one.
 
 ## Smoke test without Linear
 
@@ -135,18 +157,27 @@ Ctrl-C cancels the open TinyFish runs. `--concurrency` overrides `TINYFISH_CONCU
 
 | Variable | Required | Notes |
 |---|---|---|
-| `PUBLIC_URL` | yes | Public HTTPS base URL, no trailing slash |
+| `PUBLIC_URL` | yes | Public HTTPS base URL (`https://...`), no trailing slash |
 | `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET` | yes | From the OAuth app |
 | `LINEAR_WEBHOOK_SECRET` | yes | Webhook signing secret from the OAuth app |
 | `TINYFISH_API_KEY` | yes | |
 | `PORT` | no | Default 3000 |
 | `TOKEN_STORE_PATH` | no | Default `./data/tokens.json` |
-| `DEFAULT_COUNTRIES` | no | Default `US,DE` |
-| `TINYFISH_CONCURRENCY` | no | Default 2 |
+| `DEFAULT_COUNTRIES` | no | Default `US,DE`. Any of US GB CA DE FR JP AU |
+| `TINYFISH_CONCURRENCY` | no | Default 2, the pay-as-you-go limit |
+| `LOG_REQUESTS` | no | Debug: set to `1` to log every incoming request |
+| `TINYFISH_BASE_URL` | no | Debug: point the TinyFish client at another host (default `https://agent.tinyfish.ai`) |
 
 ## Deploying to Railway
 
-Create a service from the repo. Railway runs `npm run build` and `npm start` and sets `PORT`. Set the variables above, with `PUBLIC_URL` as the Railway domain, and update the callback and webhook URLs in the Linear app. Railway's disk is wiped on redeploy, so add a volume (say at `/data`) and set `TOKEN_STORE_PATH=/data/tokens.json`, otherwise you reinstall after every deploy. Runs take minutes, which is why this is a long-lived Node process and not a serverless function.
+Create a service from the repo. Railway runs `npm run build` and `npm start` and sets `PORT`. Set the variables above, with `PUBLIC_URL` as the Railway domain including `https://`, and put that domain into the Linear app's Redirect URIs and Webhook URL. Railway's disk is wiped on redeploy, so add a volume mounted at `/data` and set `TOKEN_STORE_PATH=/data/tokens.json`, otherwise you reinstall after every deploy. For the health check use `GET /` (it answers 200). Runs take minutes, which is why this is a long-lived Node process and not a serverless function; a redeploy cancels runs in flight and tells each session to rerun.
+
+## Troubleshooting
+
+- Nothing arrives when you assign or mention TinyFish: check that Agent session events is ticked under App events in the Linear app. Start the server with `LOG_REQUESTS=1` to see every request; if no `POST /webhook` shows up, Linear isn't sending (wrong Webhook URL, tunnel restarted with a new address, or the event box isn't ticked).
+- `rejected webhook: signature mismatch` in the log: `LINEAR_WEBHOOK_SECRET` doesn't match. Re-copy the Webhook signing secret from the Linear app and restart.
+- `the app isn't installed there` in the log: a webhook came from a workspace with no saved token (fresh deploy without a volume, deleted `tokens.json`, or a second workspace). Open `<PUBLIC_URL>/oauth/authorize` while logged into that workspace. The session stays silent in Linear because there is no token to reply with.
+- `Port 3000 is in use`: another server is running, or set `PORT` (and restart cloudflared on the same port).
 
 ## Development
 
@@ -158,7 +189,9 @@ npm run smoke -- --input examples/firefox-relay-premium.json --dry-run
 
 Code layout:
 
-- `src/server.ts`: HTTP routes (`/oauth/authorize`, `/oauth/callback`, `/webhook`)
+- `src/index.ts`, `src/main.ts`: startup checks, wiring, graceful shutdown
+- `src/config.ts`: env validation
+- `src/server.ts`: HTTP routes (`/`, `/oauth/authorize`, `/oauth/callback`, `/webhook`)
 - `src/signature.ts`: Linear webhook signature and timestamp check
 - `src/oauth.ts`: install flow, token file, refresh
 - `src/parse.ts`: issue text and `promptContext` to a bug report
@@ -173,9 +206,9 @@ Code layout:
 
 - Cost is `num_of_steps x $0.016`, the pay-as-you-go TinyAgent price on https://www.tinyfish.ai/pricing. The SSE `COMPLETE` event has no step count, so the agent reads it from `GET /v1/runs/{id}` afterwards. Accounts on legacy credit plans or contract rates pay something else; the number in Linear would be wrong for them.
 - TinyFish's API reference lists 7 proxy countries (US, GB, CA, DE, FR, JP, AU), while its FAQ says any ISO code works. The agent only accepts the 7 from the API reference.
-- The parser is regex-based, no LLM. Issues written as free prose without a URL or labeled sections give TinyFish less to go on. The goal still includes the title and the whole steps list, and TinyFish handles loose instructions reasonably well, but labeled sections work better.
+- The parser is regex-based, no LLM. Free-prose issues are passed to TinyFish as the raw description (capped at 3000 characters), and TinyFish handles loose instructions reasonably well, but labeled sections work better.
 - `watch this daily` uses a Page Monitor, which compares the page's text between checks and judges changes against the bug. It does not replay the repro steps in a browser. Results land in the TinyFish dashboard; nothing is posted back to Linear yet, because that needs a public webhook endpoint with its own auth.
-- Session state (the parsed bug, running runs) lives in memory. After a restart, a follow-up rebuilds the bug from the issue, but countries picked in an earlier follow-up are forgotten and a restart mid-run loses that run's report.
+- Session state (the parsed bug, running runs, the monitor id) lives in memory. After a restart, a follow-up rebuilds the bug from the issue with its own countries, but countries or URLs picked in an earlier follow-up are forgotten, and so is the monitor id (a second `watch` would create a second monitor). A restart mid-run cancels the run and asks for a rerun.
 - One JSON file for tokens, one process. Fine for a few workspaces, not for a fleet.
 - No screenshots in the report. TinyFish has per-step screenshots on `GET /v1/runs/{id}`, but those URLs need a TinyFish session to open, so they'd be dead links for most Linear users. The live browser link expires after 24 hours.
 - Login-gated sites need credentials in the issue text, which then end up in TinyFish's run log. TinyFish Vault and browser profiles would fix that but aren't wired in.
