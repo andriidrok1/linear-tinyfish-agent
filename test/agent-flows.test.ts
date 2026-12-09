@@ -279,6 +279,20 @@ describe("countries and URLs across paths", () => {
     expect(countriesRun(tf)).toEqual(["JP", "AU"]);
   });
 
+  it("after a restart, the rerun hint doesn't suggest a country from the issue's list", async () => {
+    const { linear, agent } = setup({}, ["US", "DE"]);
+    linear.issue = { id: "I", identifier: "ENG-1", title: "Bug", description: "URL: https://x.example\nCountries: US, GB" };
+    await agent.handle(prompted("rerun DE"), linear);
+    expect(bodies(linear, "response").at(-1)).toMatch(/Reply "rerun JP" or "watch this daily"\.$/);
+  });
+
+  it("the rerun hint skips countries tried earlier in the session", async () => {
+    const { linear, agent } = setup({}, ["DE"]);
+    await agent.handle(created("URL: https://x.example"), linear);
+    await agent.handle(prompted("rerun US"), linear);
+    expect(bodies(linear, "response").at(-1)).toMatch(/Reply "rerun GB"/);
+  });
+
   it("reads lower-case codes and names, and notes unsupported ones", async () => {
     const { tf, linear, agent } = setup();
     await agent.handle(created("URL: https://x.example"), linear);

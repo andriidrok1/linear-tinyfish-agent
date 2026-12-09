@@ -54,6 +54,8 @@ interface SessionState {
   /** The last reply asked for a URL, so a bare URL (and countries) counts as "go". */
   waitingForUrl: boolean;
   monitorId?: string;
+  /** Countries this server has run for the session, for the report's "rerun XX" hint. */
+  tested: Set<string>;
   /** A "watch" is creating the monitor right now. */
   creatingMonitor?: boolean;
   /** Resolves once a session rebuilt after a restart has its issue loaded. */
@@ -332,6 +334,7 @@ export class ReproAgent {
       running: false,
       stopped: false,
       waitingForUrl: false,
+      tested: new Set(),
       lastActive: this.now(),
     };
   }
@@ -427,10 +430,13 @@ export class ReproAgent {
     plan[plan.length - 1].status = "completed";
     await pushPlan();
 
+    // After a restart `tested` starts empty, so the issue's own countries are kept out of the hint too.
+    const alsoTried = [...state.tested, ...bug.countries];
+    for (const o of outcomes) state.tested.add(o.country);
     if (outcomes.every((o) => !o.ok)) {
       await this.post(state, ctx, sessionId, linear, { type: "error", body: formatAllFailed(outcomes) });
     } else {
-      await this.post(state, ctx, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt }) });
+      await this.post(state, ctx, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt, alsoTried }) });
     }
   }
 

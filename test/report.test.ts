@@ -50,6 +50,7 @@ describe("formatReport", () => {
     expect(body).toContain("+++ 🇦🇺 Australia: by design\n\n**Observed:** AU observed.");
     expect(body).toContain("TinyFish run `run-AU`\n\n+++");
     expect(lines.at(-1)).toBe('Reply "rerun DE" or "watch this daily".');
+    expect(formatReport([ok("US", "reproduced")], { alsoTried: ["DE", "GB"] }).split("\n").at(-1)).toBe('Reply "rerun JP" or "watch this daily".');
     // Everything outside the collapsed blocks fits on one screen.
     const visible = body.replace(/\n\+\+\+ [^\n]*\n[\s\S]*?\n\+\+\+/g, "");
     expect(visible.split("\n").filter(Boolean).length).toBeLessThanOrEqual(8);

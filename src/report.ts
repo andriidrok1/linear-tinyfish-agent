@@ -142,15 +142,18 @@ const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1
 /** Order in which the "rerun XX" hint suggests an untried country. */
 const RERUN_HINT_ORDER = ["DE", "US", "GB", "JP", "FR", "CA", "AU"].filter((c) => (SUPPORTED_COUNTRIES as readonly string[]).includes(c));
 
-/** A country we haven't tried yet, for the "rerun XX" hint. */
-function nextCountry(outcomes: CountryOutcome[]): string {
-  const tried = new Set(outcomes.map((o) => o.country));
-  return RERUN_HINT_ORDER.find((c) => !tried.has(c)) ?? outcomes[0]?.country ?? "DE";
+/** A country not tried yet (here or in `alsoTried`), for the "rerun XX" hint. */
+function nextCountry(outcomes: CountryOutcome[], alsoTried: string[] = []): string {
+  const here = new Set(outcomes.map((o) => o.country));
+  const tried = new Set([...here, ...alsoTried]);
+  return RERUN_HINT_ORDER.find((c) => !tried.has(c)) ?? RERUN_HINT_ORDER.find((c) => !here.has(c)) ?? outcomes[0]?.country ?? "DE";
 }
 
 export interface ReportOptions {
   /** Wall-clock time for the whole check. Defaults to the slowest country (runs go in parallel). */
   wallMs?: number;
+  /** Countries already checked elsewhere (earlier runs, the issue's list), kept out of the "rerun XX" hint. */
+  alsoTried?: string[];
 }
 
 /** The final `response` activity body. */
@@ -174,7 +177,7 @@ export function formatReport(outcomes: CountryOutcome[], opts: ReportOptions = {
     "| Country | Verdict | What TinyFish saw | Steps | Time | Cost |\n|---|---|---|---|---|---|\n" + rows.join("\n"),
     total.length ? `Total: ${total.join(" · ")}` : "",
     ...outcomes.map(details),
-    `Reply "rerun ${nextCountry(outcomes)}" or "watch this daily".`,
+    `Reply "rerun ${nextCountry(outcomes, opts.alsoTried)}" or "watch this daily".`,
   ].filter(Boolean).join("\n\n");
 }
 
