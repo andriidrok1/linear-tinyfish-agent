@@ -126,11 +126,25 @@ US, AU
 
 The issue doesn't say where Premium is sold or whether a waitlist is intended. The agent runs US and AU, reads the page's own "available in…" sentence, and only calls the result "by design" if the page says so. It reads the buttons and never presses them. `rerun DE` adds Germany afterwards.
 
+## Verify a fix on prod
+
+When a fix has shipped, the same agent can check that it is actually live, from several countries if you want. It runs the steps from the issue exactly like a repro, but reports the result the other way round.
+
+Verify mode turns on when either is true:
+
+- the comment that mentions the agent (or the issue title) says "verify" and, within a few words, "fix", "fixed", "prod", "production" or "live": `@TinyFish verify the fix`, `@TinyFish verify on prod from AU`;
+- the issue has a `Fixed in` section (also `Fix`, `Fixed by`, `Resolved in`) or a GitHub/GitLab PR link, and the word "verify" appears anywhere in the title, description or mention.
+
+Otherwise it is a normal repro. In a thread, a reply starting with `verify` (`verify the fix in AU`) runs in verify mode, and later `rerun`s stay in it. The issue's state doesn't matter, and a PR link is never taken as the page to test. See `examples/verify-fix.md` for an issue that triggers it.
+
+The plan says "Verify fix in US", and the verdict reads ✅ Fix is live (TinyFish didn't see the reported behavior), ❌ Still broken (it did) or ℹ️ By design (as in a repro). The headline sums it up: "**Fix is live in the US and Australia.**" or "**Still broken in Australia.** Fix is live in the US." The table, Total line, per-country details and reply hint are the same as for a repro.
+
 ## Commands in the thread
 
 Paid work starts only when a reply begins with a command. Anything else ("thanks", "fixed in #123") gets the command list and no run.
 
 - `rerun [countries] [url]` (or `retry`): runs again. `rerun JP GB`, `rerun in Japan and UK`, `rerun https://staging.example.com` (tests that URL from now on). `run`, `try` and `check` count only when nothing but countries, a URL and words like "again", "it", "from", "please" follow: `run it again from JP` starts a run, "check back tomorrow?" doesn't.
+- `verify` (`verify the fix`, `verify the fix in AU`): runs again in verify-fix mode, see [Verify a fix on prod](#verify-a-fix-on-prod).
 - When the agent asked for a URL, a reply that is just the link (optionally with countries, `https://example.com/checkout DE US`) starts the run.
 - `watch this daily` (or anything starting with `watch`/`monitor`): creates a TinyFish Page Monitor on the URL, checked at 09:00 UTC, and replies with its id. Delete it in the TinyFish dashboard (https://agent.tinyfish.ai/monitor) to stop it.
 - To stop a run, press the ■ stop button in the agent panel. The agent cancels the TinyFish runs and replies "Stopped. Cancelled 1 TinyFish run(s)." Typing `stop` or `cancel` also works in principle, but Linear holds messages typed into the agent thread until the run ends, so a typed `stop` usually arrives too late ("Stopped. Nothing was running.").

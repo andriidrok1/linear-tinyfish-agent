@@ -6,6 +6,9 @@
 //   Total: 12 steps · $0.19 · 1m 22s
 //   +++ collapsible details per country +++
 //   Reply "rerun DE" or "watch this daily".
+//
+// In verify-fix mode the same shape says "✅ Fix is live" / "❌ Still broken" instead of
+// "✅ Works" / "🐛 Reproduced": **Still broken in Australia.** Fix is live in the US.
 
 import { SUPPORTED_COUNTRIES } from "./parse.js";
 import { codePoints, cpLength, plainText } from "./text.js";
@@ -21,6 +24,13 @@ const BADGE: Record<Status, string> = {
   failed: "⚠️ Run failed",
 };
 
+/** Verify-fix mode: the run checked that a fix is live, so "not reproduced" is the good news. */
+const VERIFY_BADGE: Record<Status, string> = {
+  ...BADGE,
+  reproduced: "❌ Still broken",
+  not_reproduced: "✅ Fix is live",
+};
+
 const LABEL: Record<Status, string> = {
   reproduced: "Reproduced",
   not_reproduced: "Not reproduced",
@@ -32,7 +42,8 @@ const LABEL: Record<Status, string> = {
 export const statusOf = (o: CountryOutcome): Status => (o.ok && o.result ? o.result.verdict : "failed");
 
 /** Plain-text verdict, for logs and the smoke JSON. */
-export const verdictLabel = (o: CountryOutcome) => LABEL[statusOf(o)];
+export const verdictLabel = (o: CountryOutcome, verifyFix = false) =>
+  verifyFix ? VERIFY_BADGE[statusOf(o)].replace(/^\S+\s/, "") : LABEL[statusOf(o)];
 
 /** "US" -> 🇺🇸, from the two regional indicator letters. */
 export function flag(code: string): string {
@@ -49,7 +60,8 @@ function names(codes: string[]): string {
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** One line that answers "is this a bug, and where?" before anyone reads the table. */
-export function headline(outcomes: CountryOutcome[]): string {
+export function headline(outcomes: CountryOutcome[], verifyFix = false): string {
+  if (verifyFix) return verifyHeadline(outcomes);
   const by = (s: Status) => outcomes.filter((o) => statusOf(o) === s).map((o) => o.country);
   const R = by("reproduced");
   const N = by("not_reproduced");
@@ -82,6 +94,36 @@ export function headline(outcomes: CountryOutcome[]): string {
   const tail: string[] = [];
   if (!used.has("expected_behavior") && E.length) tail.push(`By design in ${names(E)}.`);
   if (!used.has("not_reproduced") && N.length) tail.push(`Works in ${names(N)}.`);
+  if (U.length) tail.push(`${cap(names(U))}: unclear, see details.`);
+  if (F.length) tail.push(`Run failed in ${names(F)}.`);
+  return [`**${lead}.**`, ...tail].join(" ");
+}
+
+/** "**Fix is live in the US and Australia.**", "**Still broken in Australia.** Fix is live in the US." */
+export function verifyHeadline(outcomes: CountryOutcome[]): string {
+  const by = (s: Status) => outcomes.filter((o) => statusOf(o) === s).map((o) => o.country);
+  const R = by("reproduced");
+  const N = by("not_reproduced");
+  const E = by("expected_behavior");
+  const U = by("unclear");
+  const F = by("failed");
+  if (!R.length && !N.length && !E.length) {
+    return F.length
+      ? `**No clear verdict.** ${[U.length ? `${cap(names(U))}: unclear, see details.` : "", `Run failed in ${names(F)}.`].filter(Boolean).join(" ")}`
+      : "**No clear verdict from TinyFish.** Open the details below, or reply \"rerun\".";
+  }
+
+  let lead: string;
+  const tail: string[] = [];
+  if (R.length) {
+    lead = R.length === outcomes.length && R.length > 1 ? `Still broken in every country tested (${R.join(", ")})` : `Still broken in ${names(R)}`;
+    if (N.length) tail.push(`Fix is live in ${names(N)}.`);
+  } else if (N.length) {
+    lead = `Fix is live in ${names(N)}`;
+  } else {
+    lead = `Still happens in ${names(E)}, but that's by design`;
+  }
+  if (E.length && (R.length || N.length)) tail.push(`By design in ${names(E)}.`);
   if (U.length) tail.push(`${cap(names(U))}: unclear, see details.`);
   if (F.length) tail.push(`Run failed in ${names(F)}.`);
   return [`**${lead}.**`, ...tail].join(" ");
@@ -120,8 +162,8 @@ function saw(o: CountryOutcome): string {
   return firstSentence(pageText(o.result.summary || o.result.observed), 25) || "-";
 }
 
-function details(o: CountryOutcome): string {
-  const title = `${flag(o.country)} ${cap(countryName(o.country))}: ${BADGE[statusOf(o)].replace(/^\S+\s/, "").toLowerCase()}`;
+function details(o: CountryOutcome, badges: Record<Status, string>): string {
+  const title = `${flag(o.country)} ${cap(countryName(o.country))}: ${badges[statusOf(o)].replace(/^\S+\s/, "").toLowerCase()}`;
   let body: string;
   if (!o.ok || !o.result) {
     body = `**Error:** ${flat(errorText(o))}`;
@@ -161,13 +203,16 @@ export interface ReportOptions {
   wallMs?: number;
   /** Countries already checked elsewhere (earlier runs, the issue's list), kept out of the "rerun XX" hint. */
   alsoTried?: string[];
+  /** Verify-fix mode: "Fix is live" / "Still broken" instead of "Works" / "Reproduced". */
+  verifyFix?: boolean;
 }
 
 /** The final `response` activity body. */
 export function formatReport(outcomes: CountryOutcome[], opts: ReportOptions = {}): string {
+  const badges = opts.verifyFix ? VERIFY_BADGE : BADGE;
   const rows = outcomes.map(
     (o) =>
-      `| ${flag(o.country)} ${o.country} | ${BADGE[statusOf(o)]} | ${cell(saw(o))} | ${o.steps ?? "?"} | ${fmtDuration(o.durationMs)} | ${fmtCost(o.steps)} |`,
+      `| ${flag(o.country)} ${o.country} | ${badges[statusOf(o)]} | ${cell(saw(o))} | ${o.steps ?? "?"} | ${fmtDuration(o.durationMs)} | ${fmtCost(o.steps)} |`,
   );
   const known = outcomes.filter((o) => typeof o.steps === "number");
   const totalSteps = known.reduce((n, o) => n + (o.steps as number), 0);
@@ -180,10 +225,10 @@ export function formatReport(outcomes: CountryOutcome[], opts: ReportOptions = {
   ].filter(Boolean);
 
   return [
-    headline(outcomes),
+    headline(outcomes, opts.verifyFix),
     "| Country | Verdict | What TinyFish saw | Steps | Time | Cost |\n|---|---|---|---|---|---|\n" + rows.join("\n"),
     total.length ? `Total: ${total.join(" · ")}` : "",
-    ...outcomes.map(details),
+    ...outcomes.map((o) => details(o, badges)),
     `Reply "rerun ${nextCountry(outcomes, opts.alsoTried)}" or "watch this daily".`,
   ].filter(Boolean).join("\n\n");
 }

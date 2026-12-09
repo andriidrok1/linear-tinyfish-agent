@@ -77,6 +77,7 @@ function loadBug(): BugReport {
       expected: j.expected,
       actual: j.actual,
       countries: parseCountries((j.countries ?? []).join(",")),
+      ...(j.verifyFix === true ? { verifyFix: true, fixedIn: typeof j.fixedIn === "string" ? j.fixedIn : undefined } : {}),
     };
   }
 
@@ -173,7 +174,7 @@ const runs: CountryRun[] = await Promise.all(
 const wallMs = Date.now() - t0;
 const outcomes = runs.map((r) => r.outcome);
 const allFailed = outcomes.every((o) => !o.ok);
-const body = allFailed ? formatAllFailed(outcomes) : formatReport(outcomes, { wallMs });
+const body = allFailed ? formatAllFailed(outcomes) : formatReport(outcomes, { wallMs, verifyFix: bug.verifyFix });
 
 console.log(`\n===== Linear ${allFailed ? "error" : "response"} activity =====\n`);
 console.log(body);
@@ -193,7 +194,7 @@ const record = {
   runs: runs.map((r) => ({
     country: r.outcome.country,
     run_id: r.outcome.runId ?? null,
-    verdict: verdictLabel(r.outcome),
+    verdict: verdictLabel(r.outcome, bug.verifyFix),
     error: r.outcome.error ?? null,
     num_of_steps: r.run?.num_of_steps ?? null,
     cost_usd: costOf(r.run?.num_of_steps),

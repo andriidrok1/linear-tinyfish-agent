@@ -29,6 +29,8 @@ if (isMain(import.meta.url)) {
     console.error("Usage: npm run report -- smoke-out/<file>.json");
     process.exit(2);
   }
-  const { outcomes, wallMs } = outcomesFromSmoke(JSON.parse(readFileSync(file, "utf8")));
-  console.log(outcomes.every((o) => !o.ok) ? formatAllFailed(outcomes) : formatReport(outcomes, { wallMs }));
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  const { outcomes, wallMs } = outcomesFromSmoke(record);
+  const verifyFix = record.bug?.verifyFix === true;
+  console.log(outcomes.every((o) => !o.ok) ? formatAllFailed(outcomes) : formatReport(outcomes, { wallMs, verifyFix }));
 }

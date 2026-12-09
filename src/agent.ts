@@ -98,11 +98,14 @@ const RERUN_COMMAND = /^(re-?run|retry)\b/i;
 const SOFT_RUN_COMMAND = /^(run|check|try)\b/i;
 const RUN_FILLER = /\b(again|in|from|on|at|for|with|please|pls|it|this|that|the|page|site|url|link|and|now|once more|one more time)\b/gi;
 const WATCH_COMMAND = /^(watch|monitor)\b/i;
+/** "verify", "verify the fix on prod from AU": a run in verify-fix mode, from then on for the session. */
+const VERIFY_COMMAND = /^verify\b/i;
 const STOP_COMMAND = /^(stop|cancel)\b/i;
 
 export const COMMANDS_HELP = [
   "I only start TinyFish runs on a command at the start of a reply:",
   "- `rerun`, optionally with countries and a URL: `rerun JP GB` or `rerun https://staging.example.com`",
+  "- `verify the fix`, optionally with countries: checks that a shipped fix is live (`verify the fix in AU`)",
   "- `watch this daily`: a daily TinyFish Page Monitor on the URL",
   "- `stop`: cancel the runs in progress",
 ].join("\n");
@@ -323,7 +326,8 @@ export class ReproAgent {
     if (WATCH_COMMAND.test(text)) return this.watch(sessionId, state, linear);
 
     const bareReply = state.waitingForUrl && isOnlyUrlAndCountries(text);
-    const isRun = isRunCommand(text) || bareReply;
+    const verify = VERIFY_COMMAND.test(text);
+    const isRun = verify || isRunCommand(text) || bareReply;
     if (!isRun) {
       await linear.activity(
         sessionId,
@@ -342,6 +346,7 @@ export class ReproAgent {
       return;
     }
     if (url) bug.url = url;
+    if (verify) bug.verifyFix = true;
     if (!bug.url) {
       state.waitingForUrl = true;
       await linear.activity(sessionId, { type: "elicitation", body: "Which page should I open? Reply with the link, e.g. `https://example.com/checkout DE US`." });
@@ -446,7 +451,7 @@ export class ReproAgent {
     state.lastActive = this.now();
 
     const plan: PlanStep[] = [
-      ...countries.map((c) => ({ content: `Reproduce in ${c}`, status: "pending" as const })),
+      ...countries.map((c) => ({ content: `${bug.verifyFix ? "Verify fix" : "Reproduce"} in ${c}`, status: "pending" as const })),
       { content: "Post verdict", status: "pending" },
     ];
     ctx.plan = plan;
@@ -456,8 +461,12 @@ export class ReproAgent {
     await this.post(state, ctx, sessionId, linear, {
       type: "thought",
       body: [
-        `Opening ${bug.url} in a real browser from ${countries.join(" and ")} with TinyFish.`,
-        bug.steps.length ? `Following ${bug.steps.length} repro steps.` : "No numbered steps found, working from the title and description.",
+        bug.verifyFix
+          ? `Verify fix: opening ${bug.url} in a real browser from ${countries.join(" and ")} with TinyFish to check the fix is live.`
+          : `Opening ${bug.url} in a real browser from ${countries.join(" and ")} with TinyFish.`,
+        bug.steps.length
+          ? `Following ${bug.steps.length} ${bug.verifyFix ? "steps from the bug report" : "repro steps"}.`
+          : "No numbered steps found, working from the title and description.",
         skippedNote(skipped),
       ]
         .filter(Boolean)
@@ -507,7 +516,7 @@ export class ReproAgent {
     if (outcomes.every((o) => !o.ok)) {
       await this.post(state, ctx, sessionId, linear, { type: "error", body: formatAllFailed(outcomes) });
     } else {
-      await this.post(state, ctx, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt, alsoTried }) });
+      await this.post(state, ctx, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt, alsoTried, verifyFix: bug.verifyFix }) });
     }
   }
 
@@ -561,7 +570,7 @@ export class ReproAgent {
         // STARTED is handled by onRunId; HEARTBEAT and anything unknown: ignore.
       },
     });
-    if (outcome.ok) this.log(`${country}: ${verdictLabel(outcome)}`);
+    if (outcome.ok) this.log(`${country}: ${verdictLabel(outcome, state.bug!.verifyFix)}`);
     return outcome;
   }
 

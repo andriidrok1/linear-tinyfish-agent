@@ -111,9 +111,13 @@ export interface BugReport {
   note?: string;
   /** A URL we refused because TinyFish can't reach it (localhost, private network). */
   privateUrl?: string;
+  /** Verify-fix mode: the bug was fixed and TinyFish checks that the fix is live. See isVerifyRequest. */
+  verifyFix?: boolean;
+  /** The issue's "Fixed in" section (PR link, release), for the goal. */
+  fixedIn?: string;
 }
 
-type Section = "url" | "steps" | "expected" | "actual" | "countries";
+type Section = "url" | "steps" | "expected" | "actual" | "countries" | "fix";
 
 const SECTION_LABELS: [Section, RegExp][] = [
   [
@@ -124,10 +128,30 @@ const SECTION_LABELS: [Section, RegExp][] = [
   ["actual", /^(actual|observed|current|what happens)( behaviou?r| results?| outcome)?$/i],
   ["url", /^(url|link|page|site|where)$/i],
   ["countries", /^(countries|country|regions?|locations?|test from|geo|(countries|regions) to test( from)?|test countries)$/i],
+  ["fix", /^(fix|fixed|fixed in|fixed by|fix pr|resolved in|resolved by)$/i],
 ];
 
 /** Sections that hold one short value. They end at the first blank line after it. */
-const ONE_PARAGRAPH: Section[] = ["url", "countries"];
+const ONE_PARAGRAPH: Section[] = ["url", "countries", "fix"];
+
+/** "verify the fix", "verify on prod", "verify fix is live", "verify that it's fixed in production". */
+const VERIFY_PHRASE = /\bverify\b(?:\W+[\w']+){0,4}?\W+(?:fix|fixes|fixed|prod|production|live)\b/i;
+const VERIFY_WORD = /\bverify\b/i;
+const PR_LINK = /https?:\/\/(?:www\.)?(?:github\.com\/[^/\s]+\/[^/\s]+\/pull|gitlab\.com\/\S+\/-\/merge_requests)\/\d+/i;
+
+/**
+ * Verify-fix mode, one rule with two ways in:
+ * - the mention comment or the title says "verify" followed within a few words by fix/fixed/prod/production/live
+ *   ("@TinyFish verify the fix", "verify on prod");
+ * - or the issue has a "Fixed in" section or a GitHub/GitLab PR link, and "verify" appears anywhere
+ *   in the title, description or mention.
+ * Without either, the agent reproduces the bug as usual.
+ */
+export function isVerifyRequest(title: string, description: string, mention = "", hasFixSection = false): boolean {
+  if (VERIFY_PHRASE.test(mention) || VERIFY_PHRASE.test(title)) return true;
+  const all = `${title}\n${description}\n${mention}`;
+  return VERIFY_WORD.test(all) && (hasFixSection || PR_LINK.test(all));
+}
 
 /**
  * "## Steps to reproduce", "**Expected:** foo", "Actual: bar", "## 🐛 Steps", or a label alone on
@@ -269,6 +293,8 @@ export function parseBugReport(title: string, description: string, extraText = "
   const body = unwrapWholeFence(unescapeLinear(description));
   const sections: Partial<Record<Section, string[]>> = {};
   const outsideFences: string[] = [];
+  /** outsideFences without the "Fixed in" section, so a PR link is never taken as the page to test. */
+  const urlSearch: string[] = [];
   let current: Section | undefined;
   let inFence = false;
   for (const line of body.split(/\r?\n/)) {
@@ -280,6 +306,7 @@ export function parseBugReport(title: string, description: string, extraText = "
     outsideFences.push(line);
 
     const header = matchHeader(line);
+    if ((header?.[0] ?? current) !== "fix") urlSearch.push(line);
     if (header) {
       current = header[0];
       sections[current] ??= [];
@@ -317,8 +344,12 @@ export function parseBugReport(title: string, description: string, extraText = "
   const countries = fromNote.codes.length ? fromNote.codes : fromSection.codes;
   const skippedCountries = [...new Set([...fromSection.skipped, ...fromNote.skipped])];
 
+  const verifyFix = isVerifyRequest(title, body, extraText, sections.fix !== undefined);
+  // In verify mode a PR link ("Fixed in https://github.com/.../pull/42") is never the page to test.
+  const pageUrl = (text: string) => (verifyFix ? extractUrls(text).find((u) => !PR_LINK.test(u)) : firstUrl(text));
   // Priority: the URL/Page label, the mention, the title, then the rest of the description.
-  const url = firstUrl(join(sections.url) ?? "") ?? firstUrl(extraText) ?? firstUrl(title) ?? firstUrl(outsideFences.join("\n"));
+  const url =
+    firstUrl(join(sections.url) ?? "") ?? pageUrl(extraText) ?? pageUrl(title) ?? pageUrl((verifyFix ? urlSearch : outsideFences).join("\n"));
   const privateUrl = url && isPrivateUrl(url) ? url : undefined;
 
   const bug: BugReport = {
@@ -333,6 +364,9 @@ export function parseBugReport(title: string, description: string, extraText = "
   if (body.trim()) bug.description = clipText(body.trim(), MAX_DESCRIPTION_CHARS);
   if (extraText.trim()) bug.note = clipText(extraText.trim(), 1500);
   if (privateUrl) bug.privateUrl = privateUrl;
+  const fixedIn = join(sections.fix);
+  if (fixedIn) bug.fixedIn = clipText(fixedIn, 500);
+  if (verifyFix) bug.verifyFix = true;
   return bug;
 }
 
