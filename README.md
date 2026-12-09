@@ -4,7 +4,7 @@ Assign a bug in Linear to @TinyFish. It opens the page in real browsers from the
 
 ![Verdict in Linear](docs/verdict.png)
 
-Links: Full uncut run: {RECORDING_URL} · 75 s demo: {VIDEO_URL} · Live instance: {LIVE_URL}
+Links: Full uncut run: {RECORDING_URL} · 75 s demo: {VIDEO_URL} · Live instance: https://web-production-6584b901.up.railway.app
 
 ## Why Linear
 
@@ -14,7 +14,7 @@ The job is one developers put off. A customer reports a bug, nobody on the team 
 
 ## Why it's good for TinyFish
 
-- Every assignment is a paid TinyAgent run: steps x $0.016. The Firefox Relay demo below took 7 steps across two countries, $0.11.
+- Every assignment is a paid TinyAgent run: steps x $0.016. The Firefox Relay demo below took 10 steps across two countries, $0.16.
 - `watch this daily` turns a one-off check into a recurring TinyFish Monitor.
 - It puts TinyFish inside a tool that more than 40,000 companies pay for ([Linear, Aug 2026](https://linear.app/now/sharing-growth-with-the-people-building-linear)).
 
