@@ -23,7 +23,8 @@ export interface Installation {
  * installs or refreshes at once can't interleave and leave half a file behind.
  */
 export class TokenStore {
-  private cache?: Record<string, Installation>;
+  /** The file read once and shared, so callers on a cold cache all get (and mutate) the same object. */
+  private loading?: Promise<Record<string, Installation>>;
   private writes: Promise<void> = Promise.resolve();
 
   constructor(
@@ -31,17 +32,19 @@ export class TokenStore {
     private log: (msg: string) => void = (msg) => console.error(msg),
   ) {}
 
-  private async load(): Promise<Record<string, Installation>> {
-    if (!this.cache) {
+  private load(): Promise<Record<string, Installation>> {
+    this.loading ??= (async () => {
       let text: string | undefined;
       try {
         text = await readFile(this.path, "utf8");
       } catch (e: any) {
         if (e.code !== "ENOENT") throw e;
       }
-      this.cache = text === undefined ? {} : this.parse(text);
-    }
-    return this.cache!;
+      return text === undefined ? {} : this.parse(text);
+    })();
+    // A failed read (EACCES, EIO) is tried again next time instead of being cached.
+    this.loading.catch(() => (this.loading = undefined));
+    return this.loading;
   }
 
   /** A broken file is moved aside once and logged, instead of failing every webhook after it. */

@@ -39,6 +39,19 @@ describe("review fixes: token store and tokens", () => {
     }
   });
 
+  it("concurrent get and put on a cold cache can't leave the put out of the cache", async () => {
+    for (let trial = 0; trial < 20; trial++) {
+      const path = join(await mkdtemp(join(tmpdir(), "tf-")), "tokens.json");
+      await writeFile(path, JSON.stringify({ B: inst("B", 20000) }));
+      const store = new TokenStore(path);
+      const put = store.put(inst("A"));
+      // Reads that start while the put's own read is in flight, and finish after it.
+      await Promise.all([put, ...Array.from({ length: 5 }, (_, i) => new Promise((r) => setTimeout(r, i)).then(() => store.get("B")))]);
+      expect(await store.get("A"), `trial ${trial}`).toBeDefined();
+      expect(Object.keys(JSON.parse(await readFile(path, "utf8"))).sort()).toEqual(["A", "B"]);
+    }
+  });
+
   it("moves a broken token file aside with a clear log instead of throwing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tf-"));
     const path = join(dir, "tokens.json");
