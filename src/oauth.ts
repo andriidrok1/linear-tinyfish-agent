@@ -151,32 +151,50 @@ export class LinearOAuth {
    * handed out at the start of a 12-minute run is still good at the end of it.
    */
   async accessToken(organizationId: string): Promise<string> {
+    const inst = await this.installation(organizationId);
+    if (inst.expiresAt - REFRESH_MARGIN_MS > Date.now()) return inst.accessToken;
+    return this.refresh(inst);
+  }
+
+  /**
+   * Refreshes now, whatever expiresAt says: Linear answered 401 to `rejected`. If another caller
+   * already replaced that token, returns the new one without refreshing again.
+   */
+  async forceRefresh(organizationId: string, rejected?: string): Promise<string> {
+    const inst = await this.installation(organizationId);
+    if (rejected && inst.accessToken !== rejected && inst.expiresAt - REFRESH_MARGIN_MS > Date.now()) return inst.accessToken;
+    return this.refresh(inst);
+  }
+
+  private async installation(organizationId: string): Promise<Installation> {
     const inst = await this.store.get(organizationId);
     if (!inst) throw new Error(`No installation for workspace ${organizationId}. Visit /oauth/authorize first.`);
-    if (inst.expiresAt - REFRESH_MARGIN_MS > Date.now()) return inst.accessToken;
-    if (!inst.refreshToken) throw new Error("Access token expired and there is no refresh token. Reinstall the app.");
+    return inst;
+  }
 
-    // One refresh at a time per workspace: Linear rotates the refresh token on use.
+  /** One refresh at a time per workspace: Linear rotates the refresh token on use. */
+  private refresh(inst: Installation): Promise<string> {
+    const organizationId = inst.organizationId;
     let pending = this.refreshing.get(organizationId);
-    if (!pending) {
-      pending = this.tokenRequest({
-        grant_type: "refresh_token",
-        refresh_token: inst.refreshToken,
-        client_id: this.cfg.clientId,
-        client_secret: this.cfg.clientSecret,
+    if (pending) return pending;
+    if (!inst.refreshToken) return Promise.reject(new Error("Access token expired and there is no refresh token. Reinstall the app."));
+    pending = this.tokenRequest({
+      grant_type: "refresh_token",
+      refresh_token: inst.refreshToken,
+      client_id: this.cfg.clientId,
+      client_secret: this.cfg.clientSecret,
+    })
+      .then(async (t) => {
+        await this.store.put({
+          ...inst,
+          accessToken: t.access_token,
+          refreshToken: t.refresh_token ?? inst.refreshToken,
+          expiresAt: Date.now() + t.expires_in * 1000,
+        });
+        return t.access_token;
       })
-        .then(async (t) => {
-          await this.store.put({
-            ...inst,
-            accessToken: t.access_token,
-            refreshToken: t.refresh_token ?? inst.refreshToken,
-            expiresAt: Date.now() + t.expires_in * 1000,
-          });
-          return t.access_token;
-        })
-        .finally(() => this.refreshing.delete(organizationId));
-      this.refreshing.set(organizationId, pending);
-    }
+      .finally(() => this.refreshing.delete(organizationId));
+    this.refreshing.set(organizationId, pending);
     return pending;
   }
 

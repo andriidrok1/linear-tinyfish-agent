@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SdkAgentLinear } from "../src/linear.js";
+import type { LinearClient } from "@linear/sdk";
 import { LinearOAuth, REFRESH_MARGIN_MS, TokenStore } from "../src/oauth.js";
 
 describe("LinearOAuth.accessToken", () => {
@@ -85,5 +86,64 @@ describe("review fixes: token store and tokens", () => {
     oauth.authorizeUrl();
     expect(oauth.pendingStates.has("old")).toBe(false);
     expect(oauth.pendingStates.size).toBe(1);
+  });
+});
+
+describe("Linear 401", () => {
+  const setup = async (expiresAt = Date.now() + 20 * 3600_000) => {
+    const path = join(await mkdtemp(join(tmpdir(), "tf-")), "tokens.json");
+    const store = new TokenStore(path);
+    await store.put({ organizationId: "org", organizationName: "Acme", appUserId: "app", accessToken: "old", refreshToken: "r1", expiresAt });
+    let refreshes = 0;
+    const fetchImpl = (async () => {
+      refreshes++;
+      await new Promise((r) => setTimeout(r, 5));
+      return Response.json({ access_token: `new${refreshes}`, refresh_token: `r${refreshes + 1}`, expires_in: 86399 });
+    }) as unknown as typeof fetch;
+    const oauth = new LinearOAuth({ clientId: "c", clientSecret: "s", redirectUri: "https://x/cb" }, store, fetchImpl);
+    return { oauth, store, refreshes: () => refreshes };
+  };
+
+  it("forceRefresh ignores expiresAt, runs once for parallel callers, and skips a token already replaced", async () => {
+    const { oauth, store, refreshes } = await setup();
+    expect(await oauth.accessToken("org")).toBe("old"); // looks valid for 20 h
+    expect(await Promise.all([oauth.forceRefresh("org", "old"), oauth.forceRefresh("org", "old")])).toEqual(["new1", "new1"]);
+    expect(refreshes()).toBe(1);
+    expect(await oauth.forceRefresh("org", "old")).toBe("new1"); // a late 401 on the old token
+    expect(refreshes()).toBe(1);
+    expect(await store.get("org")).toMatchObject({ accessToken: "new1", refreshToken: "r2" });
+  });
+
+  it("SdkAgentLinear refreshes and retries a call once after a 401", async () => {
+    const { oauth } = await setup();
+    const seen: string[] = [];
+    const makeClient = (token: string) =>
+      ({
+        async createAgentActivity() {
+          seen.push(token);
+          if (token === "old") throw Object.assign(new Error("Authentication required, not authenticated"), { type: "AuthenticationError", status: 401 });
+          return { success: true };
+        },
+      }) as unknown as LinearClient;
+    const linear = new SdkAgentLinear(() => oauth.accessToken("org"), (bad) => oauth.forceRefresh("org", bad), makeClient);
+    await linear.activity("s", { type: "response", body: "verdict" });
+    expect(seen).toEqual(["old", "new1"]);
+    await linear.activity("s", { type: "response", body: "again" });
+    expect(seen).toEqual(["old", "new1", "new1"]);
+  });
+
+  it("gives up after one retry, and doesn't retry other errors", async () => {
+    let calls = 0;
+    const always401 = () => ({ async createAgentActivity() { calls++; throw Object.assign(new Error("nope"), { status: 401 }); } }) as unknown as LinearClient;
+    let refreshed = 0;
+    const linear = new SdkAgentLinear(async () => "t", async () => `t${++refreshed}`, always401);
+    await expect(linear.activity("s", { type: "thought", body: "x" })).rejects.toThrow("nope");
+    expect([calls, refreshed]).toEqual([2, 1]);
+
+    calls = 0;
+    const boom = () => ({ async createAgentActivity() { calls++; throw new Error("rate limited"); } }) as unknown as LinearClient;
+    const other = new SdkAgentLinear(async () => "t", async () => "t2", boom);
+    await expect(other.activity("s", { type: "thought", body: "x" })).rejects.toThrow("rate limited");
+    expect(calls).toBe(1);
   });
 });

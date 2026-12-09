@@ -18,42 +18,64 @@ export interface AgentLinear {
   sessionIssue(agentSessionId: string): Promise<{ id: string; identifier: string; title: string; description: string } | undefined>;
 }
 
+/** Linear's "token is no good" answer: HTTP 401 or an AuthenticationError GraphQL error. */
+export function isAuthError(err: unknown): boolean {
+  const e = err as { type?: string; status?: number; raw?: { response?: { status?: number } } } | undefined;
+  return e?.type === "AuthenticationError" || e?.status === 401 || e?.raw?.response?.status === 401;
+}
+
 /**
  * Asks for the token on every call (the OAuth layer caches and refreshes it), so a long run
- * doesn't keep using a token that expired halfway through.
+ * doesn't keep using a token that expired halfway through. A call Linear rejects with 401
+ * (token revoked or rotated early) gets one forced refresh and one retry.
  */
 export class SdkAgentLinear implements AgentLinear {
   private cached?: { token: string; client: LinearClient };
 
-  constructor(private getToken: () => Promise<string>) {}
+  constructor(
+    private getToken: () => Promise<string>,
+    /** Gets a fresh token even if the stored one looks valid. Receives the token Linear rejected. */
+    private forceRefresh?: (rejected: string) => Promise<string>,
+    private makeClient: (token: string) => LinearClient = (token) => new LinearClient({ accessToken: token }),
+  ) {}
 
-  private async sdk(): Promise<LinearClient> {
-    const token = await this.getToken();
-    if (this.cached?.token !== token) {
-      this.cached = { token, client: new LinearClient({ accessToken: token }) };
-    }
+  private client(token: string): LinearClient {
+    if (this.cached?.token !== token) this.cached = { token, client: this.makeClient(token) };
     return this.cached.client;
   }
 
+  private async call<T>(fn: (client: LinearClient) => Promise<T>): Promise<T> {
+    const token = await this.getToken();
+    try {
+      return await fn(this.client(token));
+    } catch (err) {
+      if (!this.forceRefresh || !isAuthError(err)) throw err;
+      return fn(this.client(await this.forceRefresh(token)));
+    }
+  }
+
   async activity(agentSessionId: string, content: ActivityContent, ephemeral = false) {
-    await (await this.sdk()).createAgentActivity({ agentSessionId, content, ephemeral });
+    await this.call((c) => c.createAgentActivity({ agentSessionId, content, ephemeral }));
   }
 
   async setPlan(agentSessionId: string, plan: PlanStep[]) {
     // The SDK types `plan` as JSONObject; the API takes the array as is.
-    await (await this.sdk()).updateAgentSession(agentSessionId, { plan: plan as any });
+    await this.call((c) => c.updateAgentSession(agentSessionId, { plan: plan as any }));
   }
 
   async addExternalUrl(agentSessionId: string, label: string, url: string) {
-    await (await this.sdk()).updateAgentSession(agentSessionId, { addedExternalUrls: [{ label, url }] });
+    await this.call((c) => c.updateAgentSession(agentSessionId, { addedExternalUrls: [{ label, url }] }));
   }
 
   /**
    * Per https://linear.app/developers/agent-best-practices: if the issue isn't already
    * started/completed/canceled, move it to the team's `started` state with the lowest position.
    */
-  async moveToFirstStartedState(issueId: string) {
-    const client = await this.sdk();
+  moveToFirstStartedState(issueId: string) {
+    return this.call((client) => this.moveIssue(client, issueId));
+  }
+
+  private async moveIssue(client: LinearClient, issueId: string) {
     const { data } = await client.client.rawRequest<any, { id: string }>(
       `query($id: String!) {
         issue(id: $id) {
@@ -71,9 +93,10 @@ export class SdkAgentLinear implements AgentLinear {
   }
 
   async sessionIssue(agentSessionId: string) {
-    const { data } = await (await this.sdk()).client.rawRequest<any, { id: string }>(
-      `query($id: String!) { agentSession(id: $id) { issue { id identifier title description } } }`,
-      { id: agentSessionId },
+    const { data } = await this.call((c) =>
+      c.client.rawRequest<any, { id: string }>(`query($id: String!) { agentSession(id: $id) { issue { id identifier title description } } }`, {
+        id: agentSessionId,
+      }),
     );
     const issue = data?.agentSession?.issue;
     return issue ? { ...issue, description: issue.description ?? "" } : undefined;

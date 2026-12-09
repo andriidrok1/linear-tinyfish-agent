@@ -36,7 +36,13 @@ export function start(config: Config) {
         );
         return;
       }
-      await agent.handle(payload, new SdkAgentLinear(() => oauth.accessToken(org)));
+      await agent.handle(
+        payload,
+        new SdkAgentLinear(
+          () => oauth.accessToken(org),
+          (rejected) => oauth.forceRefresh(org, rejected),
+        ),
+      );
     },
   });
 
