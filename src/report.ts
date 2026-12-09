@@ -8,6 +8,7 @@
 //   Reply "rerun DE" or "watch this daily".
 
 import { SUPPORTED_COUNTRIES } from "./parse.js";
+import { codePoints, cpLength, plainText } from "./text.js";
 import { countryName, firstSentence, firstSentences, PRICE_PER_STEP_USD, type CountryOutcome, type Verdict } from "./repro.js";
 
 type Status = Verdict | "failed";
@@ -99,8 +100,8 @@ export function fmtDuration(ms?: number): string {
 export const fmtCost = (steps?: number | null) =>
   typeof steps === "number" ? `$${(steps * PRICE_PER_STEP_USD).toFixed(2)}` : "n/a";
 
-/** Table cells can't hold pipes or newlines. */
-const cell = (s: string) => flat(s).replace(/\|/g, "\\|");
+/** Table cells can't hold pipes or newlines. A backslash is escaped first, so "\\|" can't undo the pipe's escape. */
+const cell = (s: string) => flat(s).replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 
 /**
  * Text from TinyFish on one line, so it can't open or close a `+++` block, start a heading
@@ -108,9 +109,15 @@ const cell = (s: string) => flat(s).replace(/\|/g, "\\|");
  */
 const flat = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").replace(/\+{3,}/g, "++").trim();
 
+/**
+ * What the page and TinyFish's model wrote (summary, observed, steps, evidence): images dropped and
+ * links reduced to their text. Error text keeps its links, since a 402 carries the Add money link.
+ */
+const pageText = (s: string) => flat(plainText(s));
+
 function saw(o: CountryOutcome): string {
   if (!o.ok || !o.result) return firstSentence(errorText(o), 20);
-  return firstSentence(o.result.summary || o.result.observed, 25) || "-";
+  return firstSentence(pageText(o.result.summary || o.result.observed), 25) || "-";
 }
 
 function details(o: CountryOutcome): string {
@@ -121,12 +128,12 @@ function details(o: CountryOutcome): string {
   } else {
     // TinyFish is asked for short fields; clip anyway so an expanded block still fits on screen.
     const r = o.result;
-    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(flat(s), 1, 25)}`);
+    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(pageText(s), 1, 25)}`);
     if (r.steps_taken.length > MAX_STEPS) steps.push(`…and ${r.steps_taken.length - MAX_STEPS} more`);
     body = [
-      r.observed ? `**Observed:** ${firstSentences(flat(r.observed), 2, 60)}` : "",
+      r.observed ? `**Observed:** ${firstSentences(pageText(r.observed), 2, 60)}` : "",
       steps.length ? `**Steps:**\n${steps.join("\n")}` : "",
-      r.evidence ? `**Evidence:** ${clip(flat(r.evidence), 200)}` : "",
+      r.evidence ? `**Evidence:** ${clip(pageText(r.evidence), 200)}` : "",
     ].filter(Boolean).join("\n\n");
   }
   const run = o.runId ? `TinyFish run \`${o.runId.replace(/[`\s]/g, "")}\`` : "";
@@ -137,7 +144,7 @@ const MAX_STEPS = 6;
 
 const errorText = (o: CountryOutcome) => o.error?.trim() || "no result returned";
 
-const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).replace(/\s+\S*$/, "")}…` : s);
+const clip = (s: string, max: number) => (cpLength(s) > max ? `${codePoints(s, max - 1).replace(/\s+\S*$/, "")}…` : s);
 
 /** Order in which the "rerun XX" hint suggests an untried country. */
 const RERUN_HINT_ORDER = ["DE", "US", "GB", "JP", "FR", "CA", "AU"].filter((c) => (SUPPORTED_COUNTRIES as readonly string[]).includes(c));

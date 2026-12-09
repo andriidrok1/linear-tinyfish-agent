@@ -14,6 +14,7 @@ import { formatAllFailed, formatReport, verdictLabel } from "../src/report.js";
 import { buildRunRequest, PRICE_PER_STEP_USD } from "../src/repro.js";
 import { runCountry, type CountryRun } from "../src/run.js";
 import { Semaphore, TINYFISH_BASE, TinyFishClient, type TinyFishEvent } from "../src/tinyfish.js";
+import { logError } from "../src/text.js";
 
 const USAGE = `Usage: npm run smoke -- [source] [options]
 
@@ -163,7 +164,7 @@ const runs: CountryRun[] = await Promise.all(
           events[country].push(ev);
           printEvent(country, ev);
         },
-        log: (msg, err) => console.error(msg, err ?? ""),
+        log: logError,
       });
     }),
   ),
