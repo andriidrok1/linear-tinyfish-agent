@@ -112,9 +112,13 @@ describe("ReproAgent, created session", () => {
 
     // PROGRESS -> non-ephemeral actions, duplicates dropped, heartbeats ignored.
     const actions = linear.calls.filter((c) => c.kind === "activity" && c.content.type === "action");
-    expect(actions).toHaveLength(4);
+    // 4 progress steps + one "Browser run finished" line per country.
+    expect(actions).toHaveLength(6);
     expect(actions.every((a) => a.kind === "activity" && a.ephemeral === false)).toBe(true);
-    expect(actions[0]).toMatchObject({ content: { action: "🇺🇸", parameter: "Open the cart" } });
+    expect(actions[0]).toMatchObject({ content: { action: "🇺🇸 TinyFish", parameter: "Open the cart" } });
+    const finished = actions.filter((a) => a.kind === "activity" && a.content.type === "action" && a.content.parameter === "Browser run finished");
+    expect(finished).toHaveLength(2);
+    expect((finished[0] as any).content.result).toMatch(/ · \d+ steps · \$\d+\.\d\d/);
 
     // Plan: 2 countries + verdict, all completed at the end.
     const plans = linear.calls.filter((c) => c.kind === "plan");

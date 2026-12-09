@@ -144,7 +144,7 @@ describe("progress actions", () => {
     expect(flag("GB")).toBe("🇬🇧");
     expect(progressAction("US", "Extract pricing plans, prices, and availability info from premium page")).toEqual({
       type: "action",
-      action: "🇺🇸",
+      action: "🇺🇸 TinyFish",
       parameter: "Extract pricing plans, prices, and availability info from premium page",
     });
     const long = progressAction("AU", "word ".repeat(40)).parameter;

@@ -1,13 +1,13 @@
 import type { AgentLinear, ExternalUrl, PlanStep } from "./linear.js";
 import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, stripCountries, type BugReport } from "./parse.js";
 import type { CountryOutcome } from "./repro.js";
-import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
+import { flag, fmtCost, fmtDuration, formatAllFailed, formatReport, verdictLabel } from "./report.js";
 import { runCountry, type LateCancel } from "./run.js";
 import { codePoints, cpLength, logError, plainText } from "./text.js";
 import { TinyFishError, type Semaphore, type TinyFishClient } from "./tinyfish.js";
 
 /** Per-country cap on `action` activities, so two countries stay under ~16 lines in the thread. */
-export const MAX_ACTIONS_PER_COUNTRY = 8;
+export const MAX_ACTIONS_PER_COUNTRY = 12;
 
 /**
  * Decides which TinyFish PROGRESS events become Linear `action` activities:
@@ -16,7 +16,7 @@ export const MAX_ACTIONS_PER_COUNTRY = 8;
  */
 export class ProgressThrottle {
   private last = new Map<string, { purpose: string; at: number; count: number }>();
-  constructor(private gapMs = 2500, private maxPerKey = MAX_ACTIONS_PER_COUNTRY, private now = () => Date.now()) {}
+  constructor(private gapMs = 1000, private maxPerKey = MAX_ACTIONS_PER_COUNTRY, private now = () => Date.now()) {}
 
   shouldPost(key: string, purpose: string): boolean {
     const prev = this.last.get(key);
@@ -570,7 +570,12 @@ export class ReproAgent {
         // STARTED is handled by onRunId; HEARTBEAT and anything unknown: ignore.
       },
     });
-    if (outcome.ok) this.log(`${country}: ${verdictLabel(outcome, state.bug!.verifyFix)}`);
+    if (outcome.ok) {
+      this.log(`${country}: ${verdictLabel(outcome, state.bug!.verifyFix)}`);
+      if (this.live(state, ctx)) {
+        await this.post(state, ctx, sessionId, linear, finishAction(country, outcome, state.bug!.verifyFix)).catch((e) => this.log("could not post finish", e));
+      }
+    }
     return outcome;
   }
 
@@ -669,7 +674,13 @@ export class ReproAgent {
 export function progressAction(country: string, purpose: string) {
   const text = plainText(purpose).replace(/\s+/g, " ").trim();
   const parameter = cpLength(text) > 80 ? `${codePoints(text, 79).replace(/[\s,;:.]+\S*$/, "")}…` : text;
-  return { type: "action" as const, action: flag(country) || country, parameter };
+  return { type: "action" as const, action: `${flag(country) || country} TinyFish`, parameter };
+}
+
+/** The last line a country leaves in the thread, like a finished tool call: "🇦🇺 TinyFish  Browser run finished → ℹ️ By design · 6 steps · $0.10 · 36s". */
+export function finishAction(country: string, o: CountryOutcome, verifyFix = false) {
+  const bits = [verdictLabel(o, verifyFix), typeof o.steps === "number" ? `${o.steps} steps` : "", fmtCost(o.steps), fmtDuration(o.durationMs)].filter((b) => b && b !== "n/a");
+  return { type: "action" as const, action: `${flag(country) || country} TinyFish`, parameter: "Browser run finished", result: bits.join(" · ") };
 }
 
 function errMessage(err: unknown): string {
