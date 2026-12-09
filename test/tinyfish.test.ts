@@ -48,6 +48,22 @@ describe("Semaphore", () => {
     );
     expect(peak).toBe(2);
   });
+
+  it("an aborted waiter leaves the queue, so the next caller gets the slot", async () => {
+    const sem = new Semaphore(1);
+    let release!: () => void;
+    const holder = sem.run(() => new Promise<void>((r) => (release = r)));
+    const abort = new AbortController();
+    const queued = sem.run(async () => "should not run", abort.signal);
+    abort.abort(new Error("stopped"));
+    await expect(queued).rejects.toThrow("stopped");
+    const order: string[] = [];
+    const next = sem.run(async () => void order.push("next"));
+    release();
+    await Promise.all([holder, next]);
+    expect(order).toEqual(["next"]);
+    expect(sem.full).toBe(false);
+  });
 });
 
 describe("review fixes: TinyFish errors, retries, deadline", () => {

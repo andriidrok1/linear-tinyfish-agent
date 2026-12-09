@@ -26,20 +26,31 @@ export class ProgressThrottle {
   }
 }
 
+/**
+ * One piece of work a session started (the first check, or a rerun). Stop and shutdown detach it
+ * from the session, and from then on everything it does is a no-op: no posts, no plan updates.
+ */
+interface RunCtx {
+  abort: AbortController;
+  runIds: Set<string>;
+  plan?: PlanStep[];
+  planQueue: Promise<void>;
+}
+
 interface SessionState {
   /** Undefined until the issue has been read. */
   bug?: BugReport;
   issueLabel: string;
   countries: string[];
-  /** True from the moment the session's webhook arrives until its runs are done. */
+  /** True from the moment the session's webhook arrives until its runs are done or Stop. */
   running: boolean;
-  /** Set by Stop. After it, the session posts nothing but the Stop reply. */
+  /** Set by Stop. After it, the session posts nothing but the Stop reply until the next command. */
   stopped: boolean;
+  /** The work in progress. A run whose ctx is no longer this one was stopped and stays quiet. */
+  current?: RunCtx;
   /** The last reply asked for a URL, so a bare URL (and countries) counts as "go". */
   waitingForUrl: boolean;
   monitorId?: string;
-  aborts: AbortController[];
-  runIds: Set<string>;
   /** Resolves once a session rebuilt after a restart has its issue loaded. */
   ready?: Promise<void>;
   /** The Linear client of the current run, for the shutdown notice. */
@@ -55,6 +66,8 @@ export interface AgentDeps {
   progressGapMs?: number;
   /** Per-run hard limit, passed to runCountry. */
   runTimeoutMs?: number;
+  /** How long a run stopped before STARTED is followed to cancel it. Passed to runCountry. */
+  lateStartGraceMs?: number;
   log?: (msg: string, err?: unknown) => void;
 }
 
@@ -124,7 +137,7 @@ export class ReproAgent {
     const running = [...this.sessions.entries()].filter(([, s]) => s.running && !s.stopped);
     await Promise.all(
       running.map(async ([sessionId, state]) => {
-        await this.stop(state);
+        await this.stop(sessionId, state);
         await state.linear
           ?.activity(sessionId, { type: "error", body: 'The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.' })
           .catch((e) => this.log("could not post shutdown notice", e));
@@ -137,25 +150,24 @@ export class ReproAgent {
     // Registered before any await, so a Stop in the first second finds the session.
     const issue = payload.agentSession.issue;
     const state = this.newState(issue?.identifier);
-    state.running = true;
-    state.linear = linear;
     this.sessions.set(sessionId, state);
+    const ctx = this.claim(state, linear);
 
     try {
       // Linear marks the session unresponsive if nothing arrives within 10 s, so this goes first.
-      await this.post(state, sessionId, linear, { type: "thought", body: "Reading the bug report." });
+      await this.post(state, ctx, sessionId, linear, { type: "thought", body: "Reading the bug report." });
 
-      const ctx = payload.promptContext ? readPromptContext(payload.promptContext) : undefined;
-      const title = ctx?.title || issue?.title || "";
-      const description = ctx?.description || issue?.description || "";
+      const prompt = payload.promptContext ? readPromptContext(payload.promptContext) : undefined;
+      const title = prompt?.title || issue?.title || "";
+      const description = prompt?.description || issue?.description || "";
       // Only the comment that mentioned the agent, not the rest of the thread.
-      const mention = payload.agentSession.comment?.body || ctx?.comment || "";
+      const mention = payload.agentSession.comment?.body || prompt?.comment || "";
       this.setBug(state, parseBugReport(title, description, mention));
       const bug = state.bug!;
 
       if (!bug.url) {
         state.waitingForUrl = true;
-        await this.post(state, sessionId, linear, {
+        await this.post(state, ctx, sessionId, linear, {
           type: "elicitation",
           body: bug.privateUrl
             ? `${PUBLIC_ONLY}, and ${bug.privateUrl} is local or on a private network. Reply with a public URL (staging is fine), optionally with countries, e.g. \`https://staging.example.com/checkout DE US\`.`
@@ -164,12 +176,14 @@ export class ReproAgent {
         return;
       }
 
-      if (issue?.id && !state.stopped) {
+      if (issue?.id && this.live(state, ctx)) {
         await linear.moveToFirstStartedState(issue.id).catch((e) => this.log("could not move issue to started", e));
       }
-      await this.reproduce(sessionId, state, linear, bug.skippedCountries ?? []);
+      await this.reproduce(sessionId, state, ctx, linear, bug.skippedCountries ?? []);
+    } catch (err) {
+      if (this.live(state, ctx)) throw err; // a stopped run's errors aren't news
     } finally {
-      state.running = false;
+      this.release(state, ctx);
     }
   }
 
@@ -180,7 +194,7 @@ export class ReproAgent {
     let state = this.sessions.get(sessionId);
 
     if (act.signal === "stop" || STOP_COMMAND.test(text)) {
-      const { wasRunning, cancelled } = await this.stop(state);
+      const { wasRunning, cancelled } = await this.stop(sessionId, state);
       const lines = [
         !wasRunning ? "Stopped. Nothing was running." : cancelled ? `Stopped. Cancelled ${cancelled} TinyFish run(s).` : "Stopped before any TinyFish run reported in.",
       ];
@@ -203,8 +217,11 @@ export class ReproAgent {
       this.sessions.set(sessionId, s);
     }
     state.lastActive = this.now();
+    // Only a run that will still post its verdict may answer with a thought: a session must end on a response.
     const stillWorking = () =>
-      linear.activity(sessionId, { type: "thought", body: "Still working on the current run. I'll post the verdict when it's done." });
+      state!.stopped
+        ? linear.activity(sessionId, { type: "response", body: 'The last run was stopped. Reply "rerun" to start a new one.' })
+        : linear.activity(sessionId, { type: "thought", body: "Still working on the current run. I'll post the verdict when it's done." });
     if (state.running) return stillWorking();
     if (state.ready) {
       try {
@@ -253,15 +270,36 @@ export class ReproAgent {
     if (asked.codes.length) state.countries = asked.codes;
 
     // Claimed synchronously, so a second "rerun" right behind this one gets "still working".
+    const ctx = this.claim(state, linear);
+    state.waitingForUrl = false;
+    try {
+      await this.reproduce(sessionId, state, ctx, linear, asked.skipped);
+    } catch (err) {
+      if (this.live(state, ctx)) throw err;
+    } finally {
+      this.release(state, ctx);
+    }
+  }
+
+  /** Marks the session busy with a new piece of work. Any older, stopped run stays detached. */
+  private claim(state: SessionState, linear: AgentLinear): RunCtx {
+    const ctx: RunCtx = { abort: new AbortController(), runIds: new Set(), planQueue: Promise.resolve() };
+    state.current = ctx;
     state.running = true;
     state.stopped = false;
-    state.waitingForUrl = false;
     state.linear = linear;
-    try {
-      await this.reproduce(sessionId, state, linear, asked.skipped);
-    } finally {
-      state.running = false;
-    }
+    return ctx;
+  }
+
+  private release(state: SessionState, ctx: RunCtx) {
+    if (state.current !== ctx) return; // Stop already let go of it, and a newer run may own the session
+    state.current = undefined;
+    state.running = false;
+  }
+
+  /** False once Stop or shutdown detached this run. */
+  private live(state: SessionState, ctx: RunCtx): boolean {
+    return state.current === ctx && !state.stopped;
   }
 
   private newState(identifier: string | undefined): SessionState {
@@ -271,8 +309,6 @@ export class ReproAgent {
       running: false,
       stopped: false,
       waitingForUrl: false,
-      aborts: [],
-      runIds: new Set(),
       lastActive: this.now(),
     };
   }
@@ -288,37 +324,41 @@ export class ReproAgent {
     for (const [id, s] of this.sessions) if (!s.running && s.lastActive < cutoff) this.sessions.delete(id);
   }
 
-  /** Posts unless the session was stopped. Every activity after Stop goes through here. */
-  private async post(state: SessionState, sessionId: string, linear: AgentLinear, content: Parameters<AgentLinear["activity"]>[1]) {
-    if (state.stopped) return;
+  /** Posts unless this run was stopped. Every activity a run makes goes through here. */
+  private async post(state: SessionState, ctx: RunCtx, sessionId: string, linear: AgentLinear, content: Parameters<AgentLinear["activity"]>[1]) {
+    if (!this.live(state, ctx)) return;
     await linear.activity(sessionId, content);
   }
 
-  private async reproduce(sessionId: string, state: SessionState, linear: AgentLinear, skipped: string[]) {
+  /**
+   * Plan updates replace the whole array, so they go out one at a time in order. A stopped run
+   * sends nothing, except the final update from `cancelPlan` (`force`).
+   */
+  private pushPlan(state: SessionState, ctx: RunCtx, sessionId: string, linear: AgentLinear, force = false): Promise<void> {
+    if (!ctx.plan) return ctx.planQueue;
+    const snapshot = ctx.plan.map((p) => ({ ...p }));
+    ctx.planQueue = ctx.planQueue
+      // The forced final update is skipped if a newer run has already put up its own plan.
+      .then(() => ((force ? !state.current : this.live(state, ctx)) ? linear.setPlan(sessionId, snapshot) : undefined))
+      .catch((e) => this.log("plan update failed", e));
+    return ctx.planQueue;
+  }
+
+  private async reproduce(sessionId: string, state: SessionState, ctx: RunCtx, linear: AgentLinear, skipped: string[]) {
     const bug = state.bug!;
     const countries = state.countries;
-    if (state.stopped) return;
-    state.running = true;
-    state.aborts = [];
-    state.runIds.clear();
+    if (!this.live(state, ctx)) return;
     state.lastActive = this.now();
 
     const plan: PlanStep[] = [
       ...countries.map((c) => ({ content: `Reproduce in ${c}`, status: "pending" as const })),
       { content: "Post verdict", status: "pending" },
     ];
-    // Plan updates replace the whole array, so send them one at a time in order.
-    let planQueue = Promise.resolve();
-    const pushPlan = () => {
-      const snapshot = plan.map((p) => ({ ...p }));
-      planQueue = planQueue
-        .then(() => (state.stopped ? undefined : linear.setPlan(sessionId, snapshot)))
-        .catch((e) => this.log("plan update failed", e));
-      return planQueue;
-    };
+    ctx.plan = plan;
+    const pushPlan = () => this.pushPlan(state, ctx, sessionId, linear);
     await pushPlan();
 
-    await this.post(state, sessionId, linear, {
+    await this.post(state, ctx, sessionId, linear, {
       type: "thought",
       body: [
         `Opening ${bug.url} in a real browser from ${countries.join(" and ")} with TinyFish.`,
@@ -336,55 +376,62 @@ export class ReproAgent {
       countries.map((country, i) => {
         if (this.deps.semaphore.full && !toldWaiting) {
           toldWaiting = true;
-          void this.post(state, sessionId, linear, {
+          void this.post(state, ctx, sessionId, linear, {
             type: "thought",
             body: "Waiting for a free TinyFish slot: other runs are using this account's concurrency limit.",
           }).catch((e) => this.log("could not post waiting thought", e));
         }
-        return this.deps.semaphore.run(async (): Promise<CountryOutcome> => {
-          if (state.stopped) return { country, ok: false, error: "stopped by user" };
-          plan[i].status = "inProgress";
-          void pushPlan();
-          const outcome = await this.runCountry(sessionId, state, country, linear, throttle);
-          plan[i].status = outcome.ok ? "completed" : "canceled";
-          void pushPlan();
-          return outcome;
-        });
+        const stopped: CountryOutcome = { country, ok: false, error: "stopped by user" };
+        // Stop aborts ctx.abort, which also takes this country out of the semaphore queue.
+        return this.deps.semaphore
+          .run(async (): Promise<CountryOutcome> => {
+            if (!this.live(state, ctx)) return stopped;
+            plan[i].status = "inProgress";
+            void pushPlan();
+            const outcome = await this.runCountry(sessionId, state, ctx, country, linear, throttle);
+            plan[i].status = outcome.ok ? "completed" : "canceled";
+            void pushPlan();
+            return outcome;
+          }, ctx.abort.signal)
+          .catch((err) => {
+            if (ctx.abort.signal.aborted) return stopped;
+            throw err;
+          });
       }),
     );
 
-    if (state.stopped) return;
+    if (!this.live(state, ctx)) return;
     plan[plan.length - 1].status = "completed";
     await pushPlan();
 
     if (outcomes.every((o) => !o.ok)) {
-      await this.post(state, sessionId, linear, { type: "error", body: formatAllFailed(outcomes) });
+      await this.post(state, ctx, sessionId, linear, { type: "error", body: formatAllFailed(outcomes) });
     } else {
-      await this.post(state, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt }) });
+      await this.post(state, ctx, sessionId, linear, { type: "response", body: formatReport(outcomes, { wallMs: this.now() - startedAt }) });
     }
   }
 
   private async runCountry(
     sessionId: string,
     state: SessionState,
+    ctx: RunCtx,
     country: string,
     linear: AgentLinear,
     throttle: ProgressThrottle,
   ): Promise<CountryOutcome> {
-    const abort = new AbortController();
-    state.aborts.push(abort);
     const { outcome } = await runCountry(this.deps.tinyfish, state.bug!, country, {
-      signal: abort.signal,
+      signal: ctx.abort.signal,
       now: this.now,
       log: this.log,
       timeoutMs: this.deps.runTimeoutMs,
+      lateStartGraceMs: this.deps.lateStartGraceMs,
       onRunId: (id) => {
-        state.runIds.add(id);
+        ctx.runIds.add(id);
         // A run that reports in after Stop is cancelled right away.
-        if (state.stopped) void this.deps.tinyfish.cancelRun(id).catch((e) => this.log(`cancel ${id} failed`, e));
+        if (!this.live(state, ctx)) void this.deps.tinyfish.cancelRun(id).catch((e) => this.log(`cancel ${id} failed`, e));
       },
       onEvent: async (ev) => {
-        if (state.stopped) return false;
+        if (!this.live(state, ctx)) return false;
         if (ev.type === "STREAMING_URL") {
           await linear
             .addExternalUrl(sessionId, `Live browser · ${country}`, ev.streaming_url as string)
@@ -392,7 +439,7 @@ export class ReproAgent {
         } else if (ev.type === "PROGRESS") {
           const purpose = String(ev.purpose ?? "").trim();
           if (purpose && throttle.shouldPost(country, purpose)) {
-            await this.post(state, sessionId, linear, progressAction(country, purpose)).catch((e) => this.log("could not post progress", e));
+            await this.post(state, ctx, sessionId, linear, progressAction(country, purpose)).catch((e) => this.log("could not post progress", e));
           }
         }
         // STARTED is handled by onRunId; HEARTBEAT and anything unknown: ignore.
@@ -402,12 +449,24 @@ export class ReproAgent {
     return outcome;
   }
 
-  private async stop(state: SessionState | undefined): Promise<{ wasRunning: boolean; cancelled: number }> {
-    if (!state?.running) return { wasRunning: false, cancelled: 0 };
+  /**
+   * Detaches the work in progress right away, so the session is free for the next command even
+   * while that work is still queued for a TinyFish slot. Cancels the runs that reported in and
+   * leaves a final plan with the unfinished steps canceled.
+   */
+  private async stop(sessionId: string, state: SessionState | undefined): Promise<{ wasRunning: boolean; cancelled: number }> {
+    const ctx = state?.current;
+    if (!state?.running || !ctx) return { wasRunning: false, cancelled: 0 };
     state.stopped = true;
-    const ids = [...state.runIds];
-    state.aborts.forEach((a) => a.abort());
+    state.current = undefined;
+    state.running = false;
+    ctx.abort.abort(new Error("stopped by user"));
+    const ids = [...ctx.runIds];
     await Promise.all(ids.map((id) => this.deps.tinyfish.cancelRun(id).catch((e) => this.log(`cancel ${id} failed`, e))));
+    if (ctx.plan && state.linear) {
+      for (const step of ctx.plan) if (step.status !== "completed") step.status = "canceled";
+      await this.pushPlan(state, ctx, sessionId, state.linear, true);
+    }
     return { wasRunning: true, cancelled: ids.length };
   }
 

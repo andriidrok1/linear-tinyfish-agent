@@ -185,9 +185,25 @@ export class Semaphore {
     return this.free === 0;
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
+  /** Runs `fn` once a slot is free. Aborting `signal` while queued leaves the queue and rejects. */
+  async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     if (this.free > 0) this.free--;
-    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const i = this.waiting.indexOf(take);
+          if (i >= 0) this.waiting.splice(i, 1);
+          reject(signal!.reason ?? new Error("aborted"));
+        };
+        const take = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        this.waiting.push(take);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
     try {
       return await fn();
     } finally {

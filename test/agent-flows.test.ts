@@ -247,6 +247,40 @@ describe("countries and URLs across paths", () => {
 });
 
 describe("capacity and shutdown", () => {
+  const createdIn = (id: string) => ({ ...created("URL: https://x.example"), agentSession: { ...created("URL: https://x.example").agentSession, id } });
+  const promptedIn = (id: string, body: string, signal?: string) => ({ ...prompted(body, signal), agentSession: { id } });
+  const lastType = (linear: FakeLinear) => linear.activities().at(-1)?.type;
+
+  it("Stop on a session queued for a slot frees it at once: the next rerun runs and ends on a verdict", async () => {
+    const { tf, linear: la, agent } = setup({ runMs: 120 }, ["US", "DE"]);
+    const lb = new FakeLinear();
+    const a = agent.handle(createdIn("A"), la); // holds both slots
+    await sleep(10);
+    const b = agent.handle(createdIn("B"), lb); // queued
+    await sleep(10);
+    await agent.handle(promptedIn("B", "", "stop"), lb);
+    expect(bodies(lb, "response")).toEqual(["Stopped before any TinyFish run reported in."]);
+    const rerun = agent.handle(promptedIn("B", "rerun"), lb);
+    await sleep(5);
+    await agent.handle(promptedIn("B", "watch this daily"), lb); // mid-run: "still working"
+    await Promise.all([a, b, rerun]);
+    expect(bodies(lb, "thought")).toContain("Still working on the current run. I'll post the verdict when it's done.");
+    expect(bodies(lb, "response").at(-1)).toMatch(/Reproduced/);
+    expect(lastType(lb)).toBe("response");
+    expect(tf.requests).toHaveLength(4); // A's two, then B's rerun; the stopped attempt never ran
+  });
+
+  it("after Stop, the plan's unfinished steps are marked canceled", async () => {
+    const { linear, agent } = setup({ runMs: 100 }, ["US", "DE"]);
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(20);
+    await agent.handle(prompted("", "stop"), linear);
+    await run;
+    const plans = linear.calls.filter((c) => c.kind === "plan");
+    expect((plans.at(-1) as any).plan.map((p: any) => p.status)).toEqual(["canceled", "canceled", "canceled"]);
+    expect(lastType(linear)).toBe("response");
+  });
+
   it("says when it waits for a free TinyFish slot", async () => {
     const semaphore = new Semaphore(1);
     const { linear, agent } = setup({ runMs: 5 }, ["US", "DE"], semaphore);
@@ -263,5 +297,7 @@ describe("capacity and shutdown", () => {
     expect(tf.cancelled).toEqual(["run_1"]);
     expect(bodies(linear, "error")).toEqual(['The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.']);
     expect(linear.activities("response")).toEqual([]);
+    const plans = linear.calls.filter((c) => c.kind === "plan");
+    expect((plans.at(-1) as any).plan.map((p: any) => p.status)).toEqual(["canceled", "canceled"]);
   });
 });
