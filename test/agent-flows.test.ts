@@ -374,3 +374,107 @@ describe("capacity and shutdown", () => {
     expect((plans.at(-1) as any).plan.map((p: any) => p.status)).toEqual(["canceled", "canceled"]);
   });
 });
+
+describe("review 5: shutdown waits for late-start cancels and only says cancelled when it was", () => {
+  const withOrg = (p: any, organizationId = "org1") => ({ ...p, organizationId });
+
+  it("a run that reports STARTED after the shutdown signal is cancelled before shutdown() returns", async () => {
+    const { tf, linear, agent } = setup({ startDelay: 60, runMs: 200 }, ["US"]);
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(15); // the POST is out, STARTED not yet
+    expect(tf.cancelled).toEqual([]);
+    expect(await agent.shutdown()).toBe(1);
+    // No extra wait: shutdown itself waited for STARTED and the cancel.
+    expect(tf.cancelled).toEqual(["run_1"]);
+    expect(agent.pendingLateCancels).toBe(0);
+    expect(bodies(linear, "error")).toEqual(['The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.']);
+    await run;
+  });
+
+  it("says it couldn't confirm the cancel when STARTED never comes within the grace period", async () => {
+    const tf = fakeTinyFish({ startDelay: 5000 });
+    const linear = new FakeLinear();
+    const agent = new ReproAgent({
+      tinyfish: tf as unknown as TinyFishClient,
+      semaphore: new Semaphore(2),
+      defaultCountries: ["US"],
+      lateStartGraceMs: 40,
+      log: () => {},
+    });
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(10);
+    const t0 = Date.now();
+    await agent.shutdown();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(30);
+    expect(tf.cancelled).toEqual([]);
+    const [notice] = bodies(linear, "error");
+    expect(notice).toMatch(/couldn't confirm that 1 TinyFish run\(s\) were cancelled/);
+    expect(notice).not.toMatch(/so the TinyFish run was cancelled/);
+    await run;
+  });
+
+  it("says it couldn't confirm when the cancel call fails", async () => {
+    const { tf, linear, agent } = setup({ runMs: 200 }, ["US"]);
+    tf.cancelRun = async () => {
+      throw new Error("TinyFish 500");
+    };
+    const run = agent.handle(created("URL: https://x.example"), linear);
+    await sleep(20);
+    await agent.shutdown();
+    expect(bodies(linear, "error")[0]).toMatch(/couldn't confirm that 1 TinyFish run\(s\) were cancelled/);
+    await run;
+  });
+
+  it("a check still waiting for a slot isn't called cancelled", async () => {
+    const semaphore = new Semaphore(1);
+    const { linear: la, agent } = setup({ runMs: 200 }, ["US"], semaphore);
+    const lb = new FakeLinear();
+    const a = agent.handle(created("URL: https://x.example"), la);
+    await sleep(10);
+    const b = agent.handle({ ...created("URL: https://y.example"), agentSession: { ...created("URL: https://y.example").agentSession, id: "B" } }, lb);
+    await sleep(10);
+    await agent.shutdown();
+    expect(bodies(lb, "error")).toEqual(['The server restarted, so this check stopped before it finished. Reply "rerun" to start it again.']);
+    await Promise.all([a, b]);
+  });
+
+  it("an uninstall drops the workspace's sessions and stops their runs without posting", async () => {
+    const { tf, linear, agent } = setup({ runMs: 200 }, ["US"]);
+    const other = new FakeLinear();
+    const run = agent.handle(withOrg(created("URL: https://x.example"), "org1"), linear);
+    const keep = agent.handle(withOrg({ ...created("URL: https://y.example"), agentSession: { ...created("URL: https://y.example").agentSession, id: "K" } }, "org2"), other);
+    await sleep(20);
+    const before = linear.calls.length;
+    expect(await agent.dropOrganization("org1")).toBe(1);
+    await run;
+    expect(tf.cancelled).toEqual(["run_1"]);
+    expect(linear.calls.length).toBe(before); // nothing posted: the token is gone
+    // A follow-up in the dropped session starts from scratch (it isn't remembered).
+    expect((agent as any).sessions.has("S")).toBe(false);
+    expect((agent as any).sessions.has("K")).toBe(true);
+    await keep;
+    expect(bodies(other, "response").at(-1)).toMatch(/Reproduced/);
+  });
+});
+
+describe("review 5: text from TinyFish and the issue in activities", () => {
+  it("progress actions drop links and images and never split an emoji", async () => {
+    const { progressAction } = await import("../src/agent.js");
+    expect(progressAction("US", "Open [the pricing page](https://evil.example) ![x](https://t.example/p.gif)").parameter).toBe("Open the pricing page");
+    const p = progressAction("US", "x".repeat(70) + " 😀😀😀😀😀😀😀😀😀😀😀😀");
+    expect(p.parameter).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(p.parameter.endsWith("…")).toBe(true);
+  });
+
+  it("the monitor name is plain text and cut by code points", async () => {
+    const { tf, linear, agent } = setup();
+    let name = "";
+    (tf as any).createPageMonitor = async (m: any) => ((name = m.name), { id: "mon_1" });
+    await agent.handle(created("URL: https://x.example"), linear);
+    (agent as any).sessions.get("S").bug.title = "[Click](https://evil.example) " + "🐛".repeat(200);
+    await agent.handle(prompted("watch this daily"), linear);
+    expect(name.startsWith("ENG-1: Click 🐛")).toBe(true);
+    expect(Array.from(name).length).toBeLessThanOrEqual(120);
+    expect(name).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+});

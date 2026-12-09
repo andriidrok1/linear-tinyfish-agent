@@ -1,4 +1,5 @@
 import type { BugReport } from "./parse.js";
+import { codePoints } from "./text.js";
 import { asReproResult, buildRunRequest, type CountryOutcome } from "./repro.js";
 import type { RunRequest, TinyFishClient, TinyFishEvent } from "./tinyfish.js";
 
@@ -24,7 +25,20 @@ export interface RunCountryOptions {
   timeoutMs?: number;
   /** See LATE_START_GRACE_MS. */
   lateStartGraceMs?: number;
+  /**
+   * Called when a run aborted before STARTED is being followed in the background to cancel it.
+   * The promise settles once that is over, with what happened.
+   */
+  onLateCancel?: (done: Promise<LateCancel>) => void;
 }
+
+/**
+ * How following a run aborted before STARTED ended: `cancelled` (STARTED came and the cancel went
+ * through), `ended` (the stream finished without a run to cancel), `cancel_failed` (STARTED came
+ * but the cancel call failed) or `gave_up` (no STARTED within the grace period, or the stream broke,
+ * so a run may still be going on TinyFish).
+ */
+export type LateCancel = { status: "cancelled" | "cancel_failed"; runId: string } | { status: "ended" | "gave_up" };
 
 /** A bit over TinyFish's 10-minute max_duration_seconds, so normal runs finish on their own. */
 export const RUN_TIMEOUT_MS = 12 * 60_000;
@@ -77,22 +91,28 @@ async function cancelWhenStarted(
   close: AbortController,
   graceMs: number,
   log: (msg: string, err?: unknown) => void,
-): Promise<void> {
+): Promise<LateCancel> {
   const timer = setTimeout(() => close.abort(new Error("gave up waiting for STARTED")), graceMs);
   try {
     let next = pending ?? iter.next();
     for (;;) {
       const r = await next;
-      if (r.done || r.value.type === "COMPLETE") return;
+      if (r.done || r.value.type === "COMPLETE") return { status: "ended" };
       if (r.value.type === "STARTED") {
-        const id = r.value.run_id as string;
-        await tinyfish.cancelRun(id).catch((e) => log(`cancel ${id} after stop failed`, e));
-        return;
+        const runId = r.value.run_id as string;
+        try {
+          await tinyfish.cancelRun(runId);
+          return { status: "cancelled", runId };
+        } catch (e) {
+          log(`cancel ${runId} after stop failed`, e);
+          return { status: "cancel_failed", runId };
+        }
       }
       next = iter.next();
     }
   } catch {
-    // stream closed or grace over
+    // Grace over, or the stream broke: either way a run may still be going on TinyFish.
+    return { status: "gave_up" };
   } finally {
     clearTimeout(timer);
     close.abort();
@@ -127,7 +147,8 @@ export async function runCountry(
     const iter = tinyfish.runSse(request, close.signal);
     const onAbandoned = (pending: Promise<IteratorResult<TinyFishEvent>> | undefined) => {
       if (runId || !signal.aborted) return false;
-      void cancelWhenStarted(tinyfish, iter, pending, close, opts.lateStartGraceMs ?? LATE_START_GRACE_MS, log);
+      const done = cancelWhenStarted(tinyfish, iter, pending, close, opts.lateStartGraceMs ?? LATE_START_GRACE_MS, log);
+      opts.onLateCancel?.(done);
       return true;
     };
     for await (const ev of untilAborted(iter, signal, onAbandoned)) {
@@ -155,7 +176,7 @@ export async function runCountry(
     const result = asReproResult(complete.result);
     const { run, ...stats } = await runStats(tinyfish, runId, started, now, log);
     if (!result) {
-      const error = `TinyFish returned an unexpected result: ${JSON.stringify(complete.result).slice(0, 300)}`;
+      const error = `TinyFish returned an unexpected result: ${codePoints(JSON.stringify(complete.result) ?? "", 300)}`;
       return { request, complete, run, outcome: { country, runId, ok: false, error, ...stats } };
     }
     return { request, complete, run, outcome: { country, runId, ok: true, result, ...stats } };

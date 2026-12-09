@@ -2,7 +2,8 @@ import type { AgentLinear, ExternalUrl, PlanStep } from "./linear.js";
 import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, stripCountries, type BugReport } from "./parse.js";
 import type { CountryOutcome } from "./repro.js";
 import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
-import { runCountry } from "./run.js";
+import { runCountry, type LateCancel } from "./run.js";
+import { codePoints, cpLength, logError, plainText } from "./text.js";
 import { TinyFishError, type Semaphore, type TinyFishClient } from "./tinyfish.js";
 
 /** Per-country cap on `action` activities, so two countries stay under ~16 lines in the thread. */
@@ -38,6 +39,10 @@ interface RunCtx {
   /** This run's live-browser links. They replace the previous run's in the session. */
   links: ExternalUrl[];
   linkQueue: Promise<void>;
+  /** Settles when every country of this run has returned (after Stop, right after the abort). */
+  work?: Promise<unknown>;
+  /** Cancels of runs that reported in after Stop or shutdown, still going on in the background. */
+  lateCancels: Promise<LateCancel>[];
 }
 
 interface SessionState {
@@ -63,6 +68,8 @@ interface SessionState {
   /** The Linear client of the current run, for the shutdown notice. */
   linear?: AgentLinear;
   lastActive: number;
+  /** The Linear workspace, for dropping its sessions when the app is uninstalled there. */
+  organizationId?: string;
 }
 
 export interface AgentDeps {
@@ -80,6 +87,9 @@ export interface AgentDeps {
 
 const MONITOR_CRON = "0 9 * * *";
 const MONITOR_DASHBOARD = "https://agent.tinyfish.ai/monitor";
+const RUNS_DASHBOARD = "https://agent.tinyfish.ai";
+/** Monitor names are shown in TinyFish's dashboard; a long issue title is cut. */
+const MAX_MONITOR_NAME = 120;
 const SESSION_IDLE_MS = 24 * 3600_000;
 
 /** Follow-ups only start paid work on a command. These always are one... */
@@ -133,7 +143,7 @@ export class ReproAgent {
 
   constructor(private deps: AgentDeps) {
     this.now = deps.now ?? Date.now;
-    this.log = deps.log ?? ((msg, err) => console.error(msg, err ?? ""));
+    this.log = deps.log ?? logError;
   }
 
   /** Entry point for a verified AgentSessionEvent webhook payload. */
@@ -161,19 +171,63 @@ export class ReproAgent {
     const running = [...this.sessions.entries()].filter(([, s]) => s.running && !s.stopped);
     await Promise.all(
       running.map(async ([sessionId, state]) => {
-        await this.stop(sessionId, state);
-        await state.linear
-          ?.activity(sessionId, { type: "error", body: 'The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.' })
-          .catch((e) => this.log("could not post shutdown notice", e));
+        const stopped = await this.stop(sessionId, state);
+        // Runs that report in late are cancelled in the background; wait for that before saying so.
+        const late = await this.settleLateCancels(stopped.ctx);
+        const unsure = stopped.failed + late.unsure;
+        const cancelled = stopped.cancelled + late.cancelled;
+        const body = unsure
+          ? `The server restarted while this check was running, and I couldn't confirm that ${unsure} TinyFish run(s) were cancelled; they may run to the end and cost steps. Check ${RUNS_DASHBOARD}. Reply "rerun" to start the check again.`
+          : cancelled
+            ? 'The server restarted, so the TinyFish run was cancelled. Reply "rerun" to start it again.'
+            : 'The server restarted, so this check stopped before it finished. Reply "rerun" to start it again.';
+        await state.linear?.activity(sessionId, { type: "error", body }).catch((e) => this.log("could not post shutdown notice", e));
       }),
     );
+    // Sessions stopped earlier may still be cancelling a late run.
+    await Promise.all([...this.lateCancelsInFlight]);
     return running.length;
+  }
+
+  /** Cancels still in flight right now, from every session. For tests and shutdown logs. */
+  get pendingLateCancels(): number {
+    return this.lateCancelsInFlight.size;
+  }
+  private lateCancelsInFlight = new Set<Promise<LateCancel>>();
+
+  /** Waits for the run's countries to return and for the late cancels they started. */
+  private async settleLateCancels(ctx: RunCtx | undefined): Promise<{ cancelled: number; unsure: number }> {
+    if (!ctx) return { cancelled: 0, unsure: 0 };
+    await ctx.work;
+    const results = await Promise.all(ctx.lateCancels);
+    return {
+      cancelled: results.filter((r) => r.status === "cancelled").length,
+      unsure: results.filter((r) => r.status === "cancel_failed" || r.status === "gave_up").length,
+    };
+  }
+
+  private trackLateCancel(ctx: RunCtx, done: Promise<LateCancel>) {
+    const p = done.catch((): LateCancel => ({ status: "gave_up" }));
+    ctx.lateCancels.push(p);
+    this.lateCancelsInFlight.add(p);
+    void p.finally(() => this.lateCancelsInFlight.delete(p));
+  }
+
+  /**
+   * The app was uninstalled from a workspace: forget its sessions and stop their TinyFish runs.
+   * Nothing is posted to Linear, since the token no longer works. Returns how many sessions went.
+   */
+  async dropOrganization(organizationId: string): Promise<number> {
+    const gone = [...this.sessions.entries()].filter(([, s]) => s.organizationId === organizationId);
+    for (const [id] of gone) this.sessions.delete(id);
+    await Promise.all(gone.map(([id, state]) => this.stop(id, state, { quiet: true })));
+    return gone.length;
   }
 
   private async onCreated(sessionId: string, payload: any, linear: AgentLinear) {
     // Registered before any await, so a Stop in the first second finds the session.
     const issue = payload.agentSession.issue;
-    const state = this.newState(issue?.identifier);
+    const state = this.newState(issue?.identifier, payload.organizationId);
     this.sessions.set(sessionId, state);
     const ctx = this.claim(state, linear);
 
@@ -218,10 +272,17 @@ export class ReproAgent {
     let state = this.sessions.get(sessionId);
 
     if (act.signal === "stop" || STOP_COMMAND.test(text)) {
-      const { wasRunning, cancelled } = await this.stop(sessionId, state);
+      const { wasRunning, cancelled, failed } = await this.stop(sessionId, state);
       const lines = [
-        !wasRunning ? "Stopped. Nothing was running." : cancelled ? `Stopped. Cancelled ${cancelled} TinyFish run(s).` : "Stopped before any TinyFish run reported in.",
+        !wasRunning
+          ? "Stopped. Nothing was running."
+          : cancelled
+            ? `Stopped. Cancelled ${cancelled} TinyFish run(s).`
+            : failed
+              ? "Stopped."
+              : "Stopped before any TinyFish run reported in.",
       ];
+      if (failed) lines.push(`Couldn't cancel ${failed} TinyFish run(s); they may run to the end (${RUNS_DASHBOARD}).`);
       if (state?.monitorId) lines.push(`The daily monitor \`${state.monitorId}\` keeps running; delete it in the TinyFish dashboard (${MONITOR_DASHBOARD}).`);
       await linear.activity(sessionId, { type: "response", body: lines.join(" ") });
       return;
@@ -229,7 +290,7 @@ export class ReproAgent {
 
     if (!state) {
       // Server restarted since the session began: rebuild the bug report from the issue.
-      state = this.newState(undefined);
+      state = this.newState(undefined, payload.organizationId);
       const s = state;
       s.ready = (async () => {
         const issue = await linear.sessionIssue(sessionId);
@@ -308,7 +369,14 @@ export class ReproAgent {
 
   /** Marks the session busy with a new piece of work. Any older, stopped run stays detached. */
   private claim(state: SessionState, linear: AgentLinear): RunCtx {
-    const ctx: RunCtx = { abort: new AbortController(), runIds: new Set(), planQueue: Promise.resolve(), links: [], linkQueue: Promise.resolve() };
+    const ctx: RunCtx = {
+      abort: new AbortController(),
+      runIds: new Set(),
+      planQueue: Promise.resolve(),
+      links: [],
+      linkQueue: Promise.resolve(),
+      lateCancels: [],
+    };
     state.current = ctx;
     state.running = true;
     state.stopped = false;
@@ -327,8 +395,9 @@ export class ReproAgent {
     return state.current === ctx && !state.stopped;
   }
 
-  private newState(identifier: string | undefined): SessionState {
+  private newState(identifier: string | undefined, organizationId: string | undefined): SessionState {
     return {
+      organizationId,
       issueLabel: identifier ?? "issue",
       countries: this.deps.defaultCountries,
       running: false,
@@ -398,7 +467,7 @@ export class ReproAgent {
     const startedAt = this.now();
     const throttle = new ProgressThrottle(this.deps.progressGapMs, MAX_ACTIONS_PER_COUNTRY, this.now);
     let toldWaiting = false;
-    const outcomes = await Promise.all(
+    const work = Promise.all(
       countries.map((country, i) => {
         if (this.deps.semaphore.full && !toldWaiting) {
           toldWaiting = true;
@@ -425,6 +494,8 @@ export class ReproAgent {
           });
       }),
     );
+    ctx.work = work.catch(() => {});
+    const outcomes = await work;
 
     if (!this.live(state, ctx)) return;
     plan[plan.length - 1].status = "completed";
@@ -457,8 +528,20 @@ export class ReproAgent {
       onRunId: (id) => {
         ctx.runIds.add(id);
         // A run that reports in after Stop is cancelled right away.
-        if (!this.live(state, ctx)) void this.deps.tinyfish.cancelRun(id).catch((e) => this.log(`cancel ${id} failed`, e));
+        if (!this.live(state, ctx)) {
+          this.trackLateCancel(
+            ctx,
+            this.deps.tinyfish.cancelRun(id).then(
+              (): LateCancel => ({ status: "cancelled", runId: id }),
+              (e): LateCancel => {
+                this.log(`cancel ${id} failed`, e);
+                return { status: "cancel_failed", runId: id };
+              },
+            ),
+          );
+        }
       },
+      onLateCancel: (done) => this.trackLateCancel(ctx, done),
       onEvent: async (ev) => {
         if (!this.live(state, ctx)) return false;
         if (ev.type === "STREAMING_URL") {
@@ -487,20 +570,35 @@ export class ReproAgent {
    * while that work is still queued for a TinyFish slot. Cancels the runs that reported in and
    * leaves a final plan with the unfinished steps canceled.
    */
-  private async stop(sessionId: string, state: SessionState | undefined): Promise<{ wasRunning: boolean; cancelled: number }> {
+  private async stop(
+    sessionId: string,
+    state: SessionState | undefined,
+    opts: { quiet?: boolean } = {},
+  ): Promise<{ wasRunning: boolean; cancelled: number; failed: number; ctx?: RunCtx }> {
     const ctx = state?.current;
-    if (!state?.running || !ctx) return { wasRunning: false, cancelled: 0 };
+    if (!state?.running || !ctx) return { wasRunning: false, cancelled: 0, failed: 0 };
     state.stopped = true;
     state.current = undefined;
     state.running = false;
     ctx.abort.abort(new Error("stopped by user"));
     const ids = [...ctx.runIds];
-    await Promise.all(ids.map((id) => this.deps.tinyfish.cancelRun(id).catch((e) => this.log(`cancel ${id} failed`, e))));
-    if (ctx.plan && state.linear) {
+    const ok = await Promise.all(
+      ids.map((id) =>
+        this.deps.tinyfish.cancelRun(id).then(
+          () => true,
+          (e) => {
+            this.log(`cancel ${id} failed`, e);
+            return false;
+          },
+        ),
+      ),
+    );
+    if (ctx.plan && state.linear && !opts.quiet) {
       for (const step of ctx.plan) if (step.status !== "completed") step.status = "canceled";
       await this.pushPlan(state, ctx, sessionId, state.linear, true);
     }
-    return { wasRunning: true, cancelled: ids.length };
+    const cancelled = ok.filter(Boolean).length;
+    return { wasRunning: true, cancelled, failed: ids.length - cancelled, ctx };
   }
 
   private async watch(sessionId: string, state: SessionState, linear: AgentLinear) {
@@ -529,7 +627,7 @@ export class ReproAgent {
     try {
       monitor = await this.deps.tinyfish.createPageMonitor({
         url: bug.url,
-        name: `${state.issueLabel}: ${bug.title}`,
+        name: codePoints(plainText(`${state.issueLabel}: ${bug.title}`).replace(/\s+/g, " ").trim(), MAX_MONITOR_NAME),
         purpose: `Changes related to this bug report: ${bug.title}. Reported behavior: ${bug.actual ?? "see title"}.`,
         schedule_cron: MONITOR_CRON,
       });
@@ -560,8 +658,8 @@ export class ReproAgent {
  * on one line, so this reads "🇺🇸 Extract pricing plans, prices, and availability info…".
  */
 export function progressAction(country: string, purpose: string) {
-  const text = purpose.replace(/\s+/g, " ").trim();
-  const parameter = text.length > 80 ? `${text.slice(0, 79).replace(/[\s,;:.]+\S*$/, "")}…` : text;
+  const text = plainText(purpose).replace(/\s+/g, " ").trim();
+  const parameter = cpLength(text) > 80 ? `${codePoints(text, 79).replace(/[\s,;:.]+\S*$/, "")}…` : text;
   return { type: "action" as const, action: flag(country) || country, parameter };
 }
 
