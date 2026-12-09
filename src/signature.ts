@@ -2,6 +2,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const MAX_WEBHOOK_AGE_MS = 60_000;
 
+/** What a Linear-Signature header looks like: hex HMAC-SHA256. */
+export const SIGNATURE_FORMAT = /^[0-9a-f]{64}$/i;
+
 /**
  * `stale` means the signature is good but webhookTimestamp is old, which is what a Linear retry
  * (1 min, 1 h, 6 h later) can look like. The server answers those with 200 and drops them, so
@@ -20,7 +23,7 @@ export function verifyLinearWebhook(
   secret: string,
   now = Date.now(),
 ): VerifyResult {
-  if (!signatureHeader || !/^[0-9a-f]{64}$/i.test(signatureHeader)) {
+  if (!signatureHeader || !SIGNATURE_FORMAT.test(signatureHeader)) {
     return { ok: false, reason: "missing or malformed Linear-Signature" };
   }
   const expected = createHmac("sha256", secret).update(rawBody).digest();

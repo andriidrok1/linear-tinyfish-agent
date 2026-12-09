@@ -3,10 +3,16 @@ import type { Config } from "./config.js";
 import { SdkAgentLinear } from "./linear.js";
 import { LinearOAuth, TokenStore } from "./oauth.js";
 import { createApp } from "./server.js";
+import { LATE_START_GRACE_MS } from "./run.js";
+import { logError } from "./text.js";
 import { Semaphore, TINYFISH_BASE, TinyFishClient } from "./tinyfish.js";
 
-/** How long shutdown waits for cancels and the "server restarted" notices before exiting. */
-const SHUTDOWN_GRACE_MS = 5000;
+/**
+ * How long shutdown waits for cancels and the "server restarted" notices before exiting. A bit over
+ * LATE_START_GRACE_MS, so a run started just before the signal can still report in and be cancelled,
+ * and under the 20 s RAILWAY_DEPLOYMENT_DRAINING_SECONDS the README recommends.
+ */
+export const SHUTDOWN_GRACE_MS = LATE_START_GRACE_MS + 1500;
 
 export function start(config: Config) {
   const oauth = new LinearOAuth(
@@ -14,6 +20,7 @@ export function start(config: Config) {
       clientId: config.linearClientId,
       clientSecret: config.linearClientSecret,
       redirectUri: `${config.publicUrl}/oauth/callback`,
+      allowedOrganizationIds: config.allowedOrganizationIds,
     },
     new TokenStore(config.tokenStorePath),
   );
@@ -26,6 +33,12 @@ export function start(config: Config) {
   const server = createApp({
     webhookSecret: config.linearWebhookSecret,
     oauth,
+    clientId: config.linearClientId,
+    onOAuthRevoked: async (org) => {
+      const hadTokens = await oauth.forget(org);
+      const sessions = await agent.dropOrganization(org);
+      console.log(`uninstalled from workspace ${org}: ${hadTokens ? "tokens deleted" : "no tokens were stored"}, ${sessions} session(s) dropped`);
+    },
     onAgentSessionEvent: async (payload) => {
       const org: string = payload.organizationId;
       if (!(await oauth.isInstalled(org))) {
@@ -48,7 +61,7 @@ export function start(config: Config) {
 
   server.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EADDRINUSE") console.error(`Port ${config.port} is in use. Stop the other process or set PORT to a free port.`);
-    else console.error("server error", err);
+    else logError("server error", err);
     process.exit(1);
   });
 
@@ -57,6 +70,11 @@ export function start(config: Config) {
     console.log(`install:  ${config.publicUrl}/oauth/authorize`);
     console.log(`webhook:  ${config.publicUrl}/webhook`);
     console.log(`callback: ${config.publicUrl}/oauth/callback`);
+    console.log(
+      config.allowedOrganizationIds?.length
+        ? `serving workspaces: ${config.allowedOrganizationIds.join(", ")}`
+        : "serving any workspace that installs the app (set ALLOWED_ORGANIZATION_IDS to limit it)",
+    );
   });
 
   // Ctrl-C, Railway redeploys and `tsx watch` reloads: cancel paid runs and tell Linear before exiting.

@@ -92,14 +92,6 @@ describe("review fixes: token store and tokens", () => {
     }
     expect(auth.map((a) => a.replace(/^Bearer /, ""))).toEqual(["t1", "t2"]);
   });
-
-  it("forgets expired OAuth states when a new install starts", () => {
-    const oauth = new LinearOAuth({ clientId: "c", clientSecret: "s", redirectUri: "https://x/cb" }, new TokenStore("/nonexistent/t.json"));
-    oauth.pendingStates.set("old", Date.now() - 1);
-    oauth.authorizeUrl();
-    expect(oauth.pendingStates.has("old")).toBe(false);
-    expect(oauth.pendingStates.size).toBe(1);
-  });
 });
 
 describe("Linear 401", () => {

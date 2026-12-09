@@ -11,6 +11,8 @@ export interface Config {
   tokenStorePath: string;
   defaultCountries: string[];
   tinyfishConcurrency: number;
+  /** Linear workspace ids this server serves. Undefined: any workspace that installs it. */
+  allowedOrganizationIds?: string[];
 }
 
 /** A bad environment. The message lists every problem at once and is meant to be printed as is. */
@@ -69,11 +71,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tokenStorePath: value("TOKEN_STORE_PATH") || "./data/tokens.json",
     defaultCountries: [...new Set(defaultCountries)],
     tinyfishConcurrency: positiveInt("TINYFISH_CONCURRENCY", 2),
+    allowedOrganizationIds: orgIds(value("ALLOWED_ORGANIZATION_IDS"), problems),
   };
   if (problems.length) {
     throw new ConfigError(`The environment isn't set up yet (see .env.example and the README):\n${problems.map((p) => `  - ${p}`).join("\n")}`);
   }
   return config;
+}
+
+/** "id1, id2" -> ["id1", "id2"]; empty -> undefined. Linear workspace ids are UUIDs. */
+function orgIds(raw: string, problems: string[]): string[] | undefined {
+  const ids = [...new Set(raw.split(/[\s,]+/).filter(Boolean).map((id) => id.toLowerCase()))];
+  const bad = ids.filter((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id));
+  if (bad.length) {
+    problems.push(`ALLOWED_ORGANIZATION_IDS must be Linear workspace ids (UUIDs, comma-separated), got ${bad.map((b) => `"${b}"`).join(", ")}.`);
+  }
+  return ids.length ? ids : undefined;
 }
 
 /** https://..., or http://localhost for trying things out. Returns the URL without a trailing slash. */

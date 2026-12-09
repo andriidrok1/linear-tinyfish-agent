@@ -45,13 +45,20 @@ describe("OAuth install", () => {
     expect(url.origin + url.pathname).toBe("https://linear.app/oauth/authorize");
     expect(url.searchParams.get("actor")).toBe("app");
     expect(url.searchParams.get("scope")).toBe("read,write,app:assignable,app:mentionable");
-    expect(url.searchParams.get("state")).toMatch(/^[0-9a-f]{32}$/);
+    const state = url.searchParams.get("state")!;
+    expect(state).toMatch(/^[0-9a-f]{32}\.[0-9a-z]+\.[\w-]{43}$/);
+    const cookie = res.headers.get("set-cookie")!;
+    expect(cookie).toContain(`tf_oauth_state=${state};`);
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/Secure/);
+    expect(cookie).toMatch(/SameSite=Lax/);
+    expect(cookie).toMatch(/Max-Age=600/);
   });
 
   it("refuses a callback with an unknown state", async () => {
     const res = await fetch(`${base}/oauth/callback?code=abc&state=forged`);
     expect(res.status).toBe(400);
-    expect(await res.text()).toContain("OAuth state is missing or expired");
+    expect(await res.text()).toContain("This install link expired or isn&#39;t valid");
   });
 });
 
