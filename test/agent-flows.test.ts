@@ -211,6 +211,16 @@ describe("follow-ups", () => {
 });
 
 describe("countries and URLs across paths", () => {
+  it("after refusing a private URL in a rerun, takes a bare public URL as the answer", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    const before = tf.requests.length;
+    await agent.handle(prompted("rerun http://localhost:3000/checkout"), linear);
+    expect(linear.activities().at(-1)).toMatchObject({ type: "elicitation" });
+    await agent.handle(prompted("https://staging.example.com/checkout"), linear);
+    expect(tf.requests.slice(before).map((r) => r.url)).toEqual(["https://staging.example.com/checkout"]);
+  });
+
   it("keeps the issue's countries when it asks for a URL first, and takes a bare URL as the answer", async () => {
     const { tf, linear, agent } = setup({}, ["US", "DE"]);
     await agent.handle(created("checkout is broken\n\nCountries: JP"), linear);

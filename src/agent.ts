@@ -269,6 +269,7 @@ export class ReproAgent {
     // A URL in the command replaces the stored one ("rerun on https://staging...").
     const url = firstUrl(text);
     if (url && isPrivateUrl(url)) {
+      state.waitingForUrl = true; // so a bare public URL in the next reply counts as the answer
       await linear.activity(sessionId, { type: "elicitation", body: `${PUBLIC_ONLY}, and ${url} is local or on a private network. Send a public URL.` });
       return;
     }
