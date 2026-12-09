@@ -1,7 +1,7 @@
 // Session flows the reviewers broke: races with Stop, chatty follow-ups, URL and country changes.
 import { describe, expect, it } from "vitest";
 import { isRunCommand, ReproAgent } from "../src/agent.js";
-import { Semaphore, type TinyFishClient } from "../src/tinyfish.js";
+import { Semaphore, TinyFishError, type TinyFishClient } from "../src/tinyfish.js";
 import { FakeLinear } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -188,6 +188,32 @@ describe("follow-ups", () => {
     await agent.handle(prompted("monitor it"), linear);
     expect(tf.monitors).toBe(1);
     expect(bodies(linear, "response").at(-1)).toMatch(/Already watching .* delete monitor `mon_1`/);
+  });
+
+  it("a second watch while the monitor is being created says so, without a placeholder id", async () => {
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    const create = tf.createPageMonitor;
+    tf.createPageMonitor = async () => (await sleep(20), create());
+    await Promise.all([agent.handle(prompted("watch this daily"), linear), agent.handle(prompted("watch this daily"), linear)]);
+    const replies = bodies(linear, "response").slice(-2);
+    expect(replies[0]).toBe("A monitor for https://x.example is being created right now. Its id will be posted in this thread when it's ready.");
+    expect(replies[1]).toMatch(/^Watching https:\/\/x.example every day.*`mon_1`/s);
+    expect(replies.join(" ")).not.toContain("being created)");
+    expect(tf.monitors).toBe(1);
+  });
+
+  it("a TinyFish error from monitor creation is posted as is, Add money link included", async () => {
+    const { linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    const msg = "Wallet empty (INSUFFICIENT_BALANCE). [Add money](https://agent.tinyfish.ai/billing)";
+    (agent as any).deps.tinyfish.createPageMonitor = async () => {
+      throw new TinyFishError(msg, "INSUFFICIENT_BALANCE", 402);
+    };
+    await agent.handle(prompted("watch this daily"), linear);
+    const last = linear.activities().at(-1) as any;
+    expect(last).toEqual({ type: "error", body: `Couldn't create the monitor. ${msg}` });
+    expect(last.body).not.toContain("Something broke");
   });
 
   it("a URL in the run command replaces the stored one", async () => {

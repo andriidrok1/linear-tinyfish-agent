@@ -3,7 +3,7 @@ import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContex
 import type { CountryOutcome } from "./repro.js";
 import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
 import { runCountry } from "./run.js";
-import type { Semaphore, TinyFishClient } from "./tinyfish.js";
+import { TinyFishError, type Semaphore, type TinyFishClient } from "./tinyfish.js";
 
 /** Per-country cap on `action` activities, so two countries stay under ~16 lines in the thread. */
 export const MAX_ACTIONS_PER_COUNTRY = 8;
@@ -51,6 +51,8 @@ interface SessionState {
   /** The last reply asked for a URL, so a bare URL (and countries) counts as "go". */
   waitingForUrl: boolean;
   monitorId?: string;
+  /** A "watch" is creating the monitor right now. */
+  creatingMonitor?: boolean;
   /** Resolves once a session rebuilt after a restart has its issue loaded. */
   ready?: Promise<void>;
   /** The Linear client of the current run, for the shutdown notice. */
@@ -495,12 +497,21 @@ export class ReproAgent {
       await linear.activity(sessionId, { type: "elicitation", body: "Which URL should I watch? Send the link first, then `watch this daily`." });
       return;
     }
-    const howToDelete = `To stop it, delete monitor \`${state.monitorId}\` in the TinyFish dashboard (${MONITOR_DASHBOARD}).`;
-    if (state.monitorId) {
-      await linear.activity(sessionId, { type: "response", body: `Already watching ${bug.url} in this thread. ${howToDelete}` });
+    if (state.creatingMonitor) {
+      await linear.activity(sessionId, {
+        type: "response",
+        body: `A monitor for ${bug.url} is being created right now. Its id will be posted in this thread when it's ready.`,
+      });
       return;
     }
-    state.monitorId = "(being created)"; // a second "watch" in the meantime is refused too
+    if (state.monitorId) {
+      await linear.activity(sessionId, {
+        type: "response",
+        body: `Already watching ${bug.url} in this thread. To stop it, delete monitor \`${state.monitorId}\` in the TinyFish dashboard (${MONITOR_DASHBOARD}).`,
+      });
+      return;
+    }
+    state.creatingMonitor = true; // a second "watch" in the meantime gets the reply above
     let monitor: { id: string };
     try {
       monitor = await this.deps.tinyfish.createPageMonitor({
@@ -510,8 +521,13 @@ export class ReproAgent {
         schedule_cron: MONITOR_CRON,
       });
     } catch (err) {
-      state.monitorId = undefined;
-      throw err;
+      // TinyFish's own words (402 carries an Add money link) are the whole story, not a bug on our side.
+      if (!(err instanceof TinyFishError)) throw err;
+      this.log("monitor creation failed", err);
+      await linear.activity(sessionId, { type: "error", body: `Couldn't create the monitor. ${err.message}` });
+      return;
+    } finally {
+      state.creatingMonitor = false;
     }
     state.monitorId = monitor.id;
     await linear.activity(sessionId, {
