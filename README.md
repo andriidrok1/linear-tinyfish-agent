@@ -4,7 +4,7 @@ Assign a bug in Linear to @TinyFish. It opens the page in real browsers from the
 
 ![Verdict in Linear](docs/verdict.png)
 
-Links: Full uncut run: {RECORDING_URL} · 75 s demo: {VIDEO_URL} · Live instance: https://web-production-6584b901.up.railway.app
+Links: [Full uncut run](https://drive.google.com/file/d/1WFPtbhQCU5T0yjM2Kw1z9OMtLXwUb8r5/view?usp=sharing) · Demo video: {VIDEO_URL} · Live instance: https://web-production-6584b901.up.railway.app
 
 ## Why Linear
 
@@ -12,14 +12,17 @@ Linear is where engineering work gets assigned, and agents are first-class there
 
 The job is one developers put off. A customer reports a bug, nobody on the team sees it, and the ticket sits as "can't reproduce". When the bug depends on region, locale or network, checking it by hand means VPNs and guesswork. Testifly, which is in the directory, runs E2E tests someone already wrote. TinyFish takes the bug report in plain English and checks it in a real browser from the countries you pick.
 
+Coding agents in Linear read the repo, so they know what the code is supposed to do. They can't see what a visitor in Sydney actually gets: geo rules, CDN and feature flags, third-party scripts, prod config. TinyFish checks that part on the live site.
+
 ## Why it's good for TinyFish
 
-- Every assignment is a paid TinyAgent run: steps x $0.016. The Firefox Relay demo below took 10 steps across two countries, $0.16.
+- Every assignment is a paid TinyAgent run: steps x $0.016. The recorded Firefox Relay run took 7 steps across two countries: $0.11, 34 s.
 - `watch this daily` turns a one-off check into a recurring TinyFish Monitor.
 - It puts TinyFish inside a tool that more than 40,000 companies pay for ([Linear, Aug 2026](https://linear.app/now/sharing-growth-with-the-people-building-linear)).
 
 ## What's next
 
+- Bugs on customers' sites. A support ticket says "your widget is broken on my site" and links it: TinyFish opens the customer's page, which no coding agent can see, and reports what loads and what blocks it (consent banners, CSP, page builders).
 - When the issue moves to Done, re-run the repro on the live site and reopen the issue if the bug is still there.
 - A Monitor that opens a Linear issue on its own when the page changes. Today Monitor results stay in the TinyFish dashboard.
 - Reproduce bugs behind a login with TinyFish Vault and browser profiles, so credentials never go into the issue text.
