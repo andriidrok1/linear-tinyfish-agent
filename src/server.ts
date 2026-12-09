@@ -1,6 +1,4 @@
-import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { LIVE_HEADERS, liveCsp, livePage, notFoundPage, type LiveBoards } from "./live.js";
 import { OAuthStateError, WorkspaceNotAllowedError, type LinearOAuth } from "./oauth.js";
 import { SIGNATURE_FORMAT, verifyLinearWebhook } from "./signature.js";
 import { logError } from "./text.js";
@@ -17,8 +15,6 @@ export interface ServerDeps {
   log?: (msg: string, err?: unknown) => void;
   /** How long a webhook body may take to arrive. */
   bodyTimeoutMs?: number;
-  /** The "Watch live" boards, served at /live/<token>. */
-  live?: Pick<LiveBoards, "snapshot">;
 }
 
 /**
@@ -117,26 +113,6 @@ export function createApp(deps: ServerDeps) {
           page("@TinyFish for Linear", `<p>Reproduces Linear bug reports in a real browser from several countries with TinyFish.</p><p><a href="/oauth/authorize">Install it in your Linear workspace</a></p>`),
           "text/html; charset=utf-8",
         );
-      }
-
-      const liveMatch = /^\/live\/([^/]+)(\/state\.json)?$/.exec(url.pathname);
-      if ((req.method === "GET" || req.method === "HEAD") && liveMatch) {
-        const snap = deps.live?.snapshot(liveMatch[1]);
-        const nonce = randomBytes(16).toString("base64");
-        const headers: Record<string, string> = { ...LIVE_HEADERS, "Content-Security-Policy": liveCsp(nonce) };
-        let status = 200;
-        let body: string;
-        if (liveMatch[2]) {
-          headers["Content-Type"] = "application/json; charset=utf-8";
-          if (snap) body = JSON.stringify(snap);
-          else [status, body] = [404, JSON.stringify({ error: "not found" })];
-        } else {
-          headers["Content-Type"] = "text/html; charset=utf-8";
-          if (snap) body = livePage(liveMatch[1], snap, nonce);
-          else [status, body] = [404, notFoundPage(nonce)];
-        }
-        res.writeHead(status, headers);
-        return res.end(req.method === "HEAD" ? undefined : body);
       }
 
       if (req.method === "GET" && url.pathname === "/oauth/authorize") {

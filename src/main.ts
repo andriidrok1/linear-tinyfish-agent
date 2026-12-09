@@ -1,7 +1,6 @@
 import { ReproAgent } from "./agent.js";
 import type { Config } from "./config.js";
 import { SdkAgentLinear } from "./linear.js";
-import { LiveBoards } from "./live.js";
 import { LinearOAuth, TokenStore } from "./oauth.js";
 import { createApp } from "./server.js";
 import { LATE_START_GRACE_MS } from "./run.js";
@@ -25,19 +24,16 @@ export function start(config: Config) {
     },
     new TokenStore(config.tokenStorePath),
   );
-  const boards = new LiveBoards();
   const agent = new ReproAgent({
     tinyfish: new TinyFishClient(config.tinyfishApiKey, fetch, config.tinyfishBaseUrl ?? TINYFISH_BASE),
     semaphore: new Semaphore(config.tinyfishConcurrency),
     defaultCountries: config.defaultCountries,
-    live: { boards, baseUrl: config.publicUrl },
   });
 
   const server = createApp({
     webhookSecret: config.linearWebhookSecret,
     oauth,
     clientId: config.linearClientId,
-    live: boards,
     onOAuthRevoked: async (org) => {
       const hadTokens = await oauth.forget(org);
       const sessions = await agent.dropOrganization(org);

@@ -41,9 +41,6 @@ const LABEL: Record<Status, string> = {
 
 export const statusOf = (o: CountryOutcome): Status => (o.ok && o.result ? o.result.verdict : "failed");
 
-/** The badge the report's table shows ("🐛 Reproduced", "✅ Fix is live"), for the live page. */
-export const verdictBadge = (o: CountryOutcome, verifyFix = false) => (verifyFix ? VERIFY_BADGE : BADGE)[statusOf(o)];
-
 /** Plain-text verdict, for logs and the smoke JSON. */
 export const verdictLabel = (o: CountryOutcome, verifyFix = false) =>
   verifyFix ? VERIFY_BADGE[statusOf(o)].replace(/^\S+\s/, "") : LABEL[statusOf(o)];
