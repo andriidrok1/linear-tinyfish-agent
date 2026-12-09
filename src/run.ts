@@ -22,16 +22,26 @@ export interface RunCountryOptions {
   log?: (msg: string, err?: unknown) => void;
   /** Hard limit for the whole run, heartbeats or not. TinyFish's own cap is 10 min (agent_config). */
   timeoutMs?: number;
+  /** See LATE_START_GRACE_MS. */
+  lateStartGraceMs?: number;
 }
 
 /** A bit over TinyFish's 10-minute max_duration_seconds, so normal runs finish on their own. */
 export const RUN_TIMEOUT_MS = 12 * 60_000;
 
+/** How long a run aborted before STARTED keeps reading in the background to learn its id and cancel it. */
+export const LATE_START_GRACE_MS = 15_000;
+
 /**
  * Reads `iter` until it ends or `signal` aborts, even if the next event never comes.
- * An event that was already on its way when the read was abandoned goes to `onAbandoned`.
+ * A read that was still pending when the loop was abandoned goes to `onAbandoned`, which owns
+ * the iterator from then on. Without a pending read the iterator is closed here.
  */
-async function* untilAborted<T>(iter: AsyncGenerator<T>, signal: AbortSignal, onAbandoned?: (value: T) => void): AsyncGenerator<T> {
+async function* untilAborted<T>(
+  iter: AsyncGenerator<T>,
+  signal: AbortSignal,
+  onAbandoned: (pending: Promise<IteratorResult<T>> | undefined) => boolean,
+): AsyncGenerator<T> {
   const aborted = new Promise<never>((_, reject) => {
     const fail = () => reject(signal.reason ?? new Error("aborted"));
     if (signal.aborted) fail();
@@ -48,12 +58,45 @@ async function* untilAborted<T>(iter: AsyncGenerator<T>, signal: AbortSignal, on
       yield next.value;
     }
   } finally {
-    if (pending) {
-      pending.then((r) => !r.done && onAbandoned?.(r.value), () => {});
-      void pending.finally(() => iter.return(undefined)).catch(() => {});
-    } else {
-      void iter.return(undefined).catch(() => {});
+    if (!onAbandoned(pending)) {
+      if (pending) void pending.finally(() => iter.return(undefined)).catch(() => {});
+      else void iter.return(undefined).catch(() => {});
     }
+  }
+}
+
+/**
+ * The POST that creates a run can't be taken back, so a run aborted before its STARTED event
+ * would keep running (and billing) on TinyFish. Keep reading in the background until STARTED,
+ * cancel that run, then close the stream. Gives up after `graceMs`.
+ */
+async function cancelWhenStarted(
+  tinyfish: TinyFishClient,
+  iter: AsyncGenerator<TinyFishEvent>,
+  pending: Promise<IteratorResult<TinyFishEvent>> | undefined,
+  close: AbortController,
+  graceMs: number,
+  log: (msg: string, err?: unknown) => void,
+): Promise<void> {
+  const timer = setTimeout(() => close.abort(new Error("gave up waiting for STARTED")), graceMs);
+  try {
+    let next = pending ?? iter.next();
+    for (;;) {
+      const r = await next;
+      if (r.done || r.value.type === "COMPLETE") return;
+      if (r.value.type === "STARTED") {
+        const id = r.value.run_id as string;
+        await tinyfish.cancelRun(id).catch((e) => log(`cancel ${id} after stop failed`, e));
+        return;
+      }
+      next = iter.next();
+    }
+  } catch {
+    // stream closed or grace over
+  } finally {
+    clearTimeout(timer);
+    close.abort();
+    void iter.return(undefined).catch(() => {});
   }
 }
 
@@ -75,12 +118,19 @@ export async function runCountry(
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new Error("timeout")), timeoutMs);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal;
+  const close = new AbortController();
   let runId: string | undefined;
   let complete: any;
   try {
-    // A STARTED that shows up after Stop still reaches onRunId, so the caller can cancel that run.
-    const late = (ev: TinyFishEvent) => ev.type === "STARTED" && opts.onRunId?.(ev.run_id as string);
-    for await (const ev of untilAborted(tinyfish.runSse(request, signal), signal, late)) {
+    // `signal` only stops our reading. The HTTP request has its own controller, so a STARTED that
+    // arrives after Stop or the deadline can still be read and that run cancelled.
+    const iter = tinyfish.runSse(request, close.signal);
+    const onAbandoned = (pending: Promise<IteratorResult<TinyFishEvent>> | undefined) => {
+      if (runId || !signal.aborted) return false;
+      void cancelWhenStarted(tinyfish, iter, pending, close, opts.lateStartGraceMs ?? LATE_START_GRACE_MS, log);
+      return true;
+    };
+    for await (const ev of untilAborted(iter, signal, onAbandoned)) {
       if (ev.type === "STARTED") {
         runId = ev.run_id as string;
         opts.onRunId?.(runId);

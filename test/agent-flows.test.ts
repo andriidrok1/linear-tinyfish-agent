@@ -6,7 +6,18 @@ import { FakeLinear } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** A TinyFish stand-in that starts runs after `startDelay` ms and completes after `runMs` more. */
+/** Like fetch: rejects as soon as `signal` aborts. */
+const abortableSleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), reject(signal.reason)), { once: true });
+  });
+
+/**
+ * A TinyFish stand-in that starts runs after `startDelay` ms and completes after `runMs` more.
+ * It honours the request signal the way the real client's fetch does.
+ */
 function fakeTinyFish(opts: { startDelay?: number; runMs?: number } = {}) {
   const t = {
     requests: [] as any[],
@@ -15,11 +26,10 @@ function fakeTinyFish(opts: { startDelay?: number; runMs?: number } = {}) {
     async *runSse(req: any, signal?: AbortSignal) {
       t.requests.push(req);
       const id = `run_${t.requests.length}`;
-      await sleep(opts.startDelay ?? 0);
+      await abortableSleep(opts.startDelay ?? 0, signal);
       yield { type: "STARTED", run_id: id, timestamp: "" };
       yield { type: "STREAMING_URL", run_id: id, streaming_url: `https://live/${id}`, timestamp: "" };
-      await sleep(opts.runMs ?? 1);
-      if (signal?.aborted) throw new Error("aborted");
+      await abortableSleep(opts.runMs ?? 1, signal);
       yield {
         type: "COMPLETE",
         run_id: id,
@@ -82,9 +92,10 @@ describe("Stop", () => {
     await agent.handle(prompted("", "stop"), linear);
     const at = linear.calls.length;
     await run;
-    await sleep(20);
+    await sleep(60);
     expect(linear.calls.slice(at)).toEqual([]);
-    expect(tf.cancelled.sort()).toEqual([]); // aborted before STARTED: the stream is dropped
+    // Aborted before STARTED: the stream is read on in the background and both runs cancelled.
+    expect(tf.cancelled.sort()).toEqual(["run_1", "run_2"]);
     expect(bodies(linear, "response")).toEqual(["Stopped before any TinyFish run reported in."]);
   });
 
