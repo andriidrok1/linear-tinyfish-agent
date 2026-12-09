@@ -1,5 +1,5 @@
 import type { AgentLinear, PlanStep } from "./linear.js";
-import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, type BugReport } from "./parse.js";
+import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, stripCountries, type BugReport } from "./parse.js";
 import type { CountryOutcome } from "./repro.js";
 import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
 import { runCountry } from "./run.js";
@@ -75,8 +75,11 @@ const MONITOR_CRON = "0 9 * * *";
 const MONITOR_DASHBOARD = "https://agent.tinyfish.ai/monitor";
 const SESSION_IDLE_MS = 24 * 3600_000;
 
-/** Follow-ups only start paid work when they begin with one of these. */
-const RUN_COMMAND = /^(re-?run|retry|run|try|check)\b/i;
+/** Follow-ups only start paid work on a command. These always are one... */
+const RERUN_COMMAND = /^(re-?run|retry)\b/i;
+/** ...these only when nothing but countries, URLs and filler follows ("run it again from JP"). */
+const SOFT_RUN_COMMAND = /^(run|check|try)\b/i;
+const RUN_FILLER = /\b(again|in|from|on|at|for|with|please|pls|it|this|that|the|page|site|url|link|and|now|once more|one more time)\b/gi;
 const WATCH_COMMAND = /^(watch|monitor)\b/i;
 const STOP_COMMAND = /^(stop|cancel)\b/i;
 
@@ -98,6 +101,20 @@ function isOnlyUrlAndCountries(text: string): boolean {
   if (!firstUrl(text)) return false;
   const rest = withoutUrls(text)
     .replace(/\b(united states|united kingdom|great britain|[a-z]{2}|canada|germany|france|japan|australia|britain|england|usa|and|in|from|on|at|the|please|here|it's|it is|is|use|try|this|page)\b/gi, " ")
+    .replace(/[\s,.;:!?()<>\[\]&+-]+/g, "");
+  return rest === "";
+}
+
+/**
+ * "rerun", "retry DE", "run it again from JP", "check https://staging.x.com" start a run;
+ * "Try not to spam us", "Run into the same thing on mobile", "check back tomorrow?" don't.
+ */
+export function isRunCommand(text: string): boolean {
+  if (RERUN_COMMAND.test(text)) return true;
+  const verb = SOFT_RUN_COMMAND.exec(text);
+  if (!verb) return false;
+  const rest = stripCountries(withoutUrls(text.slice(verb[0].length)))
+    .replace(RUN_FILLER, " ")
     .replace(/[\s,.;:!?()<>\[\]&+-]+/g, "");
   return rest === "";
 }
@@ -238,7 +255,7 @@ export class ReproAgent {
     if (WATCH_COMMAND.test(text)) return this.watch(sessionId, state, linear);
 
     const bareReply = state.waitingForUrl && isOnlyUrlAndCountries(text);
-    const isRun = RUN_COMMAND.test(text) || bareReply;
+    const isRun = isRunCommand(text) || bareReply;
     if (!isRun) {
       await linear.activity(
         sessionId,

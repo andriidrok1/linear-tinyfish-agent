@@ -1,6 +1,6 @@
 // Session flows the reviewers broke: races with Stop, chatty follow-ups, URL and country changes.
 import { describe, expect, it } from "vitest";
-import { ReproAgent } from "../src/agent.js";
+import { isRunCommand, ReproAgent } from "../src/agent.js";
 import { Semaphore, type TinyFishClient } from "../src/tinyfish.js";
 import { FakeLinear } from "./helpers.js";
 
@@ -147,6 +147,21 @@ describe("follow-ups", () => {
     expect(tf.requests.length).toBe(before);
     expect(tf.monitors).toBe(0);
     expect(linear.activities("response").at(-1)).toMatchObject({ body: expect.stringContaining("`watch this daily`") });
+  });
+
+  it("sentences that merely start with run/try/check are not run commands", async () => {
+    const sentences = ["Try not to spam us", "Run into the same thing on mobile", "check back tomorrow?"];
+    for (const t of sentences) expect(isRunCommand(t), t).toBe(false);
+    for (const t of ["rerun", "rerun DE", "rerun in Japan and UK", "run it again from JP", "check https://staging.x.com", "retry", "Re-run please", "try again", "check"]) {
+      expect(isRunCommand(t), t).toBe(true);
+    }
+    const { tf, linear, agent } = setup();
+    await agent.handle(created("URL: https://x.example"), linear);
+    const before = tf.requests.length;
+    for (const t of sentences) await agent.handle(prompted(t), linear);
+    expect(tf.requests.length).toBe(before);
+    await agent.handle(prompted("run it again from JP"), linear);
+    expect(countriesRun(tf).slice(before)).toEqual(["JP"]);
   });
 
   it("'still working' is a thought, so the session isn't marked complete", async () => {

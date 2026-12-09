@@ -81,6 +81,16 @@ export function findCountries(text: string, anyCase = false): CountryMatch {
   return { codes, skipped };
 }
 
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const COUNTRY_WORDS = [
+  ...SUPPORTED_COUNTRIES, "UK", ...Object.keys(UNSUPPORTED_CODES),
+  ...Object.keys(COUNTRY_NAMES), ...UNSUPPORTED_NAMES,
+].sort((a, b) => b.length - a.length);
+const COUNTRY_WORDS_RE = new RegExp(`(?<![\\w.])(?:${COUNTRY_WORDS.map(escapeRe).join("|")})(?![\\w])`, "gi");
+
+/** Removes every country code or name findCountries knows, in any case: "rerun in Japan and uk" -> "rerun in  and ". */
+export const stripCountries = (text: string) => text.replace(COUNTRY_WORDS_RE, " ");
+
 export const parseCountries = (text: string, anyCase = false) => findCountries(text, anyCase).codes;
 
 export interface BugReport {
