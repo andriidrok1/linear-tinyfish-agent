@@ -13,7 +13,7 @@ describe("README", () => {
   });
 
   it("documents every env var that .env.example and the code read", () => {
-    for (const name of ["PUBLIC_URL", "PORT", "LINEAR_WEBHOOK_SECRET", "TOKEN_STORE_PATH", "DEFAULT_COUNTRIES", "TINYFISH_CONCURRENCY", "LOG_REQUESTS", "TINYFISH_BASE_URL"]) {
+    for (const name of ["PUBLIC_URL", "PORT", "LINEAR_WEBHOOK_SECRET", "TOKEN_STORE_PATH", "DEFAULT_COUNTRIES", "TINYFISH_CONCURRENCY", "LOG_REQUESTS", "TINYFISH_BASE_URL", "ALLOWED_ORGANIZATION_IDS"]) {
       expect(readme).toContain(`\`${name}\``);
       expect(read(".env.example")).toContain(name);
     }

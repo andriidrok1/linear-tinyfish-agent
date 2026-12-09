@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p .",
-    "start": "node dist/index.js",
+    "start": "exec node dist/index.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p . && tsc -p tsconfig.scripts.json",
     "smoke": "tsx scripts/smoke.ts",
