@@ -1,3 +1,5 @@
+import { BlockList, isIP } from "node:net";
+import { codePoints, cpLength } from "./text.js";
 /** Countries TinyFish's proxy_config.country_code accepts (OpenAPI enum for /v1/automation/run-sse). */
 export const SUPPORTED_COUNTRIES = ["US", "GB", "CA", "DE", "FR", "JP", "AU"] as const;
 
@@ -155,26 +157,60 @@ const CHECKBOX = /^\[[ xX]\]\s+/;
 /** Hosts that are never the page to test: Linear itself and its file uploads. */
 const SKIP_HOST = /(^|\.)linear\.app$/i;
 
-/** localhost, loopback, RFC 1918, .local/.internal: TinyFish's cloud browser can't open these. */
+/** Address ranges a cloud browser can't (or shouldn't) reach: loopback, private, link-local, CGNAT, "this network". */
+const PRIVATE_RANGES = (() => {
+  const list = new BlockList();
+  for (const [net, bits] of [
+    ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+    ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
+  ] as const) list.addSubnet(net, bits, "ipv4");
+  list.addAddress("::", "ipv6");
+  list.addAddress("::1", "ipv6");
+  list.addSubnet("fc00::", 7, "ipv6");
+  list.addSubnet("fe80::", 10, "ipv6");
+  return list;
+})();
+
+/** True for an IP literal in a private range. IPv4-mapped IPv6 (::ffff:10.0.0.1) is checked as IPv4. */
+function isPrivateIp(ip: string): boolean {
+  const kind = isIP(ip);
+  if (!kind) return false;
+  return PRIVATE_RANGES.check(ip, kind === 4 ? "ipv4" : "ipv6");
+}
+
+/** Wildcard-DNS services that resolve a name with an IP in it to that IP (10.0.0.1.nip.io, 10-0-0-1.sslip.io). */
+const IP_IN_NAME_DNS = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me)$/;
+
+/** The IPv4 address a nip.io-style name embeds, as dotted, dashed or 8-hex-digit labels. */
+function embeddedIpv4(host: string): string | undefined {
+  const m = host.match(/(?:^|[.-])(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})(?=[.-]|$)/);
+  if (m) return m.slice(1, 5).map(Number).join(".");
+  const hex = host.match(/(?:^|[.-])([0-9a-f]{8})(?=\.)/);
+  if (hex) return [0, 2, 4, 6].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).join(".");
+  return undefined;
+}
+
+/**
+ * localhost, loopback, RFC 1918, link-local, CGNAT, ULA, `.local`/`.internal`, and names that
+ * resolve to those through wildcard DNS (localtest.me, 10.0.0.1.nip.io). TinyFish's browser runs in
+ * TinyFish's cloud and can't open these anyway: this check is only there to say so up front. It
+ * doesn't resolve DNS, so a public name that points at a private address still gets through.
+ */
 export function isPrivateUrl(url: string): boolean {
   let host: string;
   try {
-    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   } catch {
     return false;
   }
-  return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-  );
+  if (isIP(host)) return isPrivateIp(host);
+  if (!host || host === "localhost" || /\.(localhost|local|internal|home\.arpa)$/.test(host)) return true;
+  if (/(^|\.)(localtest\.me|lvh\.me)$/.test(host)) return true; // every name under these is 127.0.0.1
+  if (IP_IN_NAME_DNS.test(host)) {
+    const ip = embeddedIpv4(host);
+    return ip !== undefined && isPrivateIp(ip);
+  }
+  return false;
 }
 
 /** Linear escapes underscores in Markdown ("foo\_bar"). */
@@ -198,7 +234,8 @@ function trimUrl(raw: string): string {
 export function extractUrls(text: string): string[] {
   const cleaned = unescapeLinear(text).replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
   const urls: string[] = [];
-  for (const m of cleaned.matchAll(/https?:\/\/[^\s<>"'`[\]]+/g)) {
+  // A bracketed IPv6 host ("http://[::1]:3000/") is the only place a URL may hold brackets.
+  for (const m of cleaned.matchAll(/https?:\/\/(?:\[[0-9a-f:.]+\])?[^\s<>"'`[\]]*/gi)) {
     const url = trimUrl(m[0]);
     let host = "";
     try {
@@ -225,7 +262,7 @@ function unwrapWholeFence(text: string): string {
 
 export const MAX_DESCRIPTION_CHARS = 3000;
 
-const clipText = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()} [truncated]` : s);
+const clipText = (s: string, max: number) => (cpLength(s) > max ? `${codePoints(s, max).trimEnd()} [truncated]` : s);
 
 /** Parses the issue description (Markdown) into the fields a repro needs. */
 export function parseBugReport(title: string, description: string, extraText = ""): BugReport {
