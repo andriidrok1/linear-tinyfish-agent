@@ -1,4 +1,5 @@
 import type { AgentLinear, ExternalUrl, PlanStep } from "./linear.js";
+import { watchLabel, type LiveBoards } from "./live.js";
 import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, stripCountries, type BugReport } from "./parse.js";
 import type { CountryOutcome } from "./repro.js";
 import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
@@ -38,6 +39,9 @@ interface RunCtx {
   planQueue: Promise<void>;
   /** This run's live-browser links. They replace the previous run's in the session. */
   links: ExternalUrl[];
+  /** The "Watch live" board of this run and its link, which goes first in the session's links. */
+  liveToken?: string;
+  liveLink?: ExternalUrl;
   linkQueue: Promise<void>;
   /** Settles when every country of this run has returned (after Stop, right after the abort). */
   work?: Promise<unknown>;
@@ -83,6 +87,8 @@ export interface AgentDeps {
   /** How long a run stopped before STARTED is followed to cancel it. Passed to runCountry. */
   lateStartGraceMs?: number;
   log?: (msg: string, err?: unknown) => void;
+  /** The "Watch live" page: boards are fed from here and served by the server at `${baseUrl}/live/<token>`. */
+  live?: { boards: LiveBoards; baseUrl: string };
 }
 
 const MONITOR_CRON = "0 9 * * *";
@@ -444,6 +450,18 @@ export class ReproAgent {
     return ctx.planQueue;
   }
 
+  /**
+   * Sets the session's links: "Watch live" first, then one per country. Linear replaces the whole
+   * list, so updates go out in order and a slow one can't overwrite a newer, longer list.
+   */
+  private pushLinks(state: SessionState, ctx: RunCtx, sessionId: string, linear: AgentLinear): Promise<void> {
+    const links = [...(ctx.liveLink ? [ctx.liveLink] : []), ...ctx.links];
+    ctx.linkQueue = ctx.linkQueue
+      .then(() => (this.live(state, ctx) ? linear.setExternalUrls(sessionId, links) : undefined))
+      .catch((e) => this.log("could not set external URLs", e));
+    return ctx.linkQueue;
+  }
+
   private async reproduce(sessionId: string, state: SessionState, ctx: RunCtx, linear: AgentLinear, skipped: string[]) {
     const bug = state.bug!;
     const countries = state.countries;
@@ -458,6 +476,26 @@ export class ReproAgent {
     const pushPlan = () => this.pushPlan(state, ctx, sessionId, linear);
     await pushPlan();
 
+    const live = this.deps.live;
+    if (live) {
+      ctx.liveToken = live.boards.create({ title: bug.title, countries, verifyFix: bug.verifyFix });
+      ctx.liveLink = { label: watchLabel(countries), url: `${live.baseUrl.replace(/\/+$/, "")}/live/${ctx.liveToken}` };
+      void this.pushLinks(state, ctx, sessionId, linear);
+    }
+    try {
+      await this.runAll(sessionId, state, ctx, linear, skipped);
+    } finally {
+      // Every country normally has its card by now; this closes the board on errors too.
+      if (ctx.liveToken) live?.boards.done(ctx.liveToken, "The check ended before this country finished");
+    }
+  }
+
+  private async runAll(sessionId: string, state: SessionState, ctx: RunCtx, linear: AgentLinear, skipped: string[]) {
+    const bug = state.bug!;
+    const countries = state.countries;
+    const plan = ctx.plan!;
+    const pushPlan = () => this.pushPlan(state, ctx, sessionId, linear);
+
     await this.post(state, ctx, sessionId, linear, {
       type: "thought",
       body: [
@@ -468,6 +506,7 @@ export class ReproAgent {
           ? `Following ${bug.steps.length} ${bug.verifyFix ? "steps from the bug report" : "repro steps"}.`
           : "No numbered steps found, working from the title and description.",
         skippedNote(skipped),
+        ctx.liveLink ? `Watch all countries side by side: ${ctx.liveLink.url}` : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -493,6 +532,7 @@ export class ReproAgent {
             plan[i].status = "inProgress";
             void pushPlan();
             const outcome = await this.runCountry(sessionId, state, ctx, country, linear, throttle);
+            if (ctx.liveToken && this.live(state, ctx)) this.deps.live?.boards.finish(ctx.liveToken, outcome);
             plan[i].status = outcome.ok ? "completed" : "canceled";
             void pushPlan();
             return outcome;
@@ -555,14 +595,11 @@ export class ReproAgent {
         if (!this.live(state, ctx)) return false;
         if (ev.type === "STREAMING_URL") {
           ctx.links.push({ label: `Live browser · ${country}`, url: ev.streaming_url as string });
-          const links = [...ctx.links];
-          // In order, so a slow update can't overwrite a newer, longer list.
-          ctx.linkQueue = ctx.linkQueue
-            .then(() => (this.live(state, ctx) ? linear.setExternalUrls(sessionId, links) : undefined))
-            .catch((e) => this.log("could not set external URLs", e));
-          await ctx.linkQueue;
+          if (ctx.liveToken) this.deps.live?.boards.streaming(ctx.liveToken, country, ev.streaming_url);
+          await this.pushLinks(state, ctx, sessionId, linear);
         } else if (ev.type === "PROGRESS") {
-          const purpose = String(ev.purpose ?? "").trim();
+          const purpose = String(ev.purpose ?? (ev as { action?: unknown }).action ?? "").trim();
+          if (ctx.liveToken) this.deps.live?.boards.progress(ctx.liveToken, country, purpose);
           if (purpose && throttle.shouldPost(country, purpose)) {
             await this.post(state, ctx, sessionId, linear, progressAction(country, purpose)).catch((e) => this.log("could not post progress", e));
           }
@@ -602,6 +639,7 @@ export class ReproAgent {
         ),
       ),
     );
+    if (ctx.liveToken) this.deps.live?.boards.done(ctx.liveToken, "Stopped before it finished");
     if (ctx.plan && state.linear && !opts.quiet) {
       for (const step of ctx.plan) if (step.status !== "completed") step.status = "canceled";
       await this.pushPlan(state, ctx, sessionId, state.linear, true);

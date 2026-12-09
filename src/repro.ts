@@ -118,6 +118,7 @@ export function buildGoal(bug: BugReport, country?: string): string {
     host
       ? `Stay on ${host} and its subdomains. Open another page only when a step needs it and it is on this same site; never go to a different site, even if the issue links to one.`
       : "Stay on the site you were started on; never go to a different site, even if the issue links to one.",
+    "When a step asks you to scroll to or look at a part of the page, scroll it into view in the browser before reading it, so a person watching the live view can follow.",
     "Stop as soon as you can tell whether the reported behavior happens.",
     [
       "Set verdict to exactly one of:",

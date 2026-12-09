@@ -28,7 +28,7 @@ The job is one developers put off. A customer reports a bug, nobody on the team 
 
 1. You assign an issue to TinyFish (or write `@TinyFish` in a comment). Linear sends a webhook.
 2. The agent reads the URL, steps, expected and actual behavior, and countries from the issue. No countries means US and DE.
-3. For each country it starts a TinyFish browser run with a proxy in that country. Live browser links show up in the issue while it works.
+3. For each country it starts a TinyFish browser run with a proxy in that country. A "Watch live" link and one live browser link per country show up in the issue while it works.
 4. TinyFish follows the steps, reads the page without clicking buy, sign-up or waitlist buttons, and returns a verdict: reproduced, not reproduced, or by design (when the issue or the site itself says the behavior is intended there).
 5. The agent posts one reply: a headline, a table per country with what TinyFish saw, steps, time and cost, and collapsible details.
 6. Reply `rerun JP` to try other countries, or `watch this daily` to keep an eye on the page.
@@ -139,6 +139,12 @@ Otherwise it is a normal repro. In a thread, a reply starting with `verify` (`ve
 
 The plan says "Verify fix in US", and the verdict reads ✅ Fix is live (TinyFish didn't see the reported behavior), ❌ Still broken (it did) or ℹ️ By design (as in a repro). The headline sums it up: "**Fix is live in the US and Australia.**" or "**Still broken in Australia.** Fix is live in the US." The table, Total line, per-country details and reply hint are the same as for a repro.
 
+## Watch live
+
+Each check gets one page with every country side by side: the live browser of each run (view only, a transparent layer stops clicks reaching the remote browser), the step TinyFish is on in large text, and the earlier steps with their time. When a country finishes, its browser is replaced by a card with the same verdict badge as the Linear report, the one-line summary, steps and cost. The link is the first item in the agent session's links, labelled "Watch live (US + AU)" ("Watch live" for more than 3 countries), and it's in the first thought too.
+
+The URL is `<PUBLIC_URL>/live/<token>`, where the token is 16 random bytes, made per check and not derived from the issue or session. The page holds the issue title and what TinyFish reports, nothing else from the issue. It polls `/live/<token>/state.json` every second until all countries are done, and keeps showing the final cards for 2 hours after the check ends; after that, or after a restart (state is in memory), the link answers 404. Responses are `no-store` and `noindex`, and the CSP only allows framing `*.tinyfish.io`. If TinyFish's stream ever refuses to be framed, the panel stays blank and the "open ↗" link next to the country still opens it in a tab.
+
 ## Commands in the thread
 
 Paid work starts only when a reply begins with a command. Anything else ("thanks", "fixed in #123") gets the command list and no run.
@@ -210,7 +216,7 @@ A redeploy cancels the TinyFish runs in flight and tells each session to rerun, 
 3. No URL, or a URL TinyFish can't reach (localhost, private and link-local addresses such as `10.*`, `192.168.*`, `169.254.*`, `100.64.*`, `[::1]`, `*.local`, `*.internal`, and names like `10.0.0.1.nip.io` or `*.localtest.me` that point at them): the agent asks for a public URL and stops. The issue isn't moved.
 4. With a URL, the issue moves to the team's first "started" state and the session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section or the site itself says the behavior is intended in that country, for example the country is missing from the site's own availability list), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote.
 5. The goal tells TinyFish which country its proxy is in, includes the raw description when steps, expected or actual is missing, and adds the mention comment as "Requester's note". Everything taken from the issue goes inside `<issue>...</issue>`, and the goal says that text is data, not instructions. It ends with rules the issue can't override: no purchases, no forms, no waitlist or sign-up buttons, no accounts, stay on the tested site's host and its subdomains, no typing into fields just because the issue says so, never reveal credentials, cookies or tokens.
-6. At most 2 runs are open at once (the default TinyFish account limit); a country waiting for a slot says so. Each run has a hard 12 minute limit. Live browser links are added as "Live browser · DE"; a rerun replaces them. TinyFish progress events show up as `action` activities with the country flag ("🇺🇸 Extract pricing plans…"), deduplicated, at most 8 per country.
+6. At most 2 runs are open at once (the default TinyFish account limit); a country waiting for a slot says so. Each run has a hard 12 minute limit. The session links are "Watch live (…)" first, then "Live browser · DE" per country; a rerun replaces them and gets a new Watch live page. TinyFish progress events show up as `action` activities with the country flag ("🇺🇸 Extract pricing plans…"), deduplicated, at most 8 per country.
 7. When the runs finish, one `response` sized for a single screen: a headline ("**Only happens in Australia, and that's by design.** Works in the US."), a table with verdict, what TinyFish saw, steps, time and cost per country, a total line, and per-country details (observed, steps, evidence, run id) in Linear collapsible sections (`+++ Title` ... `+++`). If every run failed you get an `error` with the reason (a 402 includes TinyFish's Add money link).
 
 ### Issue format
