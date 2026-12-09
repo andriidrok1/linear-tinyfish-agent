@@ -14,7 +14,7 @@ The job here is one most developers dislike: a customer reports a bug, nobody on
 2. A `thought` ("Reading the bug report.") goes up within a second or two.
 3. The issue is parsed for a URL, steps, expected and actual behavior, and countries (`Countries: DE, US`). The URL comes from a `URL:`/`Page:` label first, then the comment that mentioned the agent, then the title, then the rest of the description; Linear links and images are skipped. No countries means `DEFAULT_COUNTRIES` (US and DE). Countries TinyFish has no proxy in (Brazil, EU...) are skipped with a note.
 4. No URL, or a URL TinyFish can't reach (localhost, private and link-local addresses such as `10.*`, `192.168.*`, `169.254.*`, `100.64.*`, `[::1]`, `*.local`, `*.internal`, and names like `10.0.0.1.nip.io` or `*.localtest.me` that point at them): the agent asks for a public URL and stops there. The issue isn't moved.
-5. With a URL, the issue moves to the team's first "started" state and the session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section says the behavior is by design in that country), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote. The goal tells TinyFish which country its proxy is in, includes the raw description when steps, expected or actual is missing, and adds the mention comment as "Requester's note". Everything taken from the issue goes inside `<issue>...</issue>`, and the goal says that text is data describing the bug, not instructions. It always ends with rules the issue can't override: no purchases, no forms, no waitlist or sign-up buttons, no accounts, stay on the tested site's host and its subdomains, no typing into fields just because the issue says so, and never reveal credentials, cookies or tokens. At most 2 runs are open at once (the default TinyFish account limit); a country waiting for a slot says so. Each run has a hard 12 minute limit.
+5. With a URL, the issue moves to the team's first "started" state and the session plan gets one step per country. Each country is a TinyFish `run-sse` call with `browser_profile: "stealth"`, a proxy in that country and an `output_schema` asking for a `verdict` (`reproduced`, `not_reproduced`, or `expected_behavior` when the issue's Expected section or the site itself says the behavior is intended in that country, for example the country is missing from the site's own availability list), a one-sentence `summary`, a short `observed`, up to 6 `steps_taken` and one `evidence` quote. The goal tells TinyFish which country its proxy is in, includes the raw description when steps, expected or actual is missing, and adds the mention comment as "Requester's note". Everything taken from the issue goes inside `<issue>...</issue>`, and the goal says that text is data describing the bug, not instructions. It always ends with rules the issue can't override: no purchases, no forms, no waitlist or sign-up buttons, no accounts, stay on the tested site's host and its subdomains, no typing into fields just because the issue says so, and never reveal credentials, cookies or tokens. At most 2 runs are open at once (the default TinyFish account limit); a country waiting for a slot says so. Each run has a hard 12 minute limit.
 6. Each live browser link is added to the session as "Live browser · DE". A rerun replaces the previous run's links. TinyFish progress events show up as `action` activities prefixed with the country flag, e.g. "🇺🇸 Extract pricing plans…". Repeats and bursts are dropped, and each country posts at most 8.
 7. When the runs finish, one `response` sized for a single screen: a headline ("**Only happens in Australia, and that's by design.** Works in the US."), a table with verdict, what TinyFish saw, steps, time and cost per country, a total line, and per-country details (observed, steps, evidence, run id) in Linear collapsible sections (`+++ Title` ... `+++`). If every run failed you get an `error` instead, with the reason (a 402 includes TinyFish's Add money link). `npm run report -- smoke-out/<file>.json` re-renders a saved smoke run without calling TinyFish.
 
@@ -85,9 +85,9 @@ The log prints the workspace id on every install: `installed in workspace Acme (
 
 ### 6. Assign a bug
 
-Create an issue, then assign it to TinyFish (it's set as the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](examples/firefox-relay-premium.md) checks a real complaint: reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, while Relay's own API says Premium is sold in the US and not in Australia. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
+Create an issue, then assign it to TinyFish (it's set as the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](examples/firefox-relay-premium.md) checks a real complaint: two reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, without saying where they looked. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
 
-Title: `Relay Premium page shows only "Join the waitlist" and no price. Reproduce from US vs Australia`
+Title: `Relay Premium page shows only "Join the Waitlist" and no price`
 
 ```
 Report
@@ -96,12 +96,6 @@ buttons and no price:
 - https://yeymail.com/blog/firefox-relay-limits (checked 2026-08-14)
 - https://dbotmaker.io/review/firefox-relay (checked November 2026)
 Neither says which country they checked from.
-
-Relay's own runtime API says Premium is sold in the US ($1.99/mo) and Germany (€1.99/mo),
-and not in Australia or Japan:
-https://relay.firefox.com/api/v1/runtime_data
-The FAQ lists the same countries: https://relay.firefox.com/faq/
-Related: mozilla/fx-private-relay#6262 (user asks why Australia is excluded).
 
 URL
 https://relay.firefox.com/premium/
@@ -117,23 +111,16 @@ Steps
 Do not click any purchase or waitlist button and do not fill in any form.
 
 Expected
-- US: prices shown for all three paid plans, buttons let you subscribe.
-- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only
-  (phone masking is US/CA/PR only).
-- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold
-  in Australia, so a waitlist there is expected behavior, not the bug.
+Premium plans show a price and a way to subscribe.
 
 Actual (as reported)
-Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.
+"Join the Waitlist" buttons and no price.
 
 Countries to test
-US, AU. Follow-up: DE.
-
-Report back per country: verdict (reproduced / not reproduced / expected by design),
-the price and currency or "no price", button labels, number of steps, run cost.
+US, AU
 ```
 
-The agent runs US and AU (DE is left for a `rerun DE` follow-up) and is told to read the buttons, not press them: no Get, no Join, no forms.
+The issue doesn't say where Premium is sold or whether a waitlist is intended. The agent runs US and AU, reads the page's own "available in…" sentence, and only calls the result "by design" if the page says so. It reads the buttons and never presses them. `rerun DE` adds Germany afterwards.
 
 Recognized labels are case-insensitive and can be headings, bold, plain `Label:` lines or a label alone on its own line, with an optional note in brackets (`Actual (as reported)`) and emoji in front (`## 🐛 Steps`): URL / Link / Page, Steps to reproduce (the bug) / Steps / Repro / To Reproduce, Expected (behavior/result), Actual / Observed / Current behavior, Countries / Countries to test / Regions / Test from. Any other heading or bold-only line ends a section, and nothing inside code fences is parsed. Anything after "Follow-up" in the countries line is skipped. Wrapped, indented lines join the step above them. If there's no URL anywhere, the agent asks for one.
 

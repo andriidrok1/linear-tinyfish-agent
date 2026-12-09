@@ -54,19 +54,13 @@ Countries: DE, US`;
 
 describe("parseBugReport on the Firefox Relay demo issue", () => {
   // Verbatim from examples/firefox-relay-premium.md, as pasted into Linear.
-  const title = 'Relay Premium page shows only "Join the waitlist" and no price. Reproduce from US vs Australia';
+  const title = 'Relay Premium page shows only "Join the Waitlist" and no price';
   const description = `Report
 Two public reviews say the Firefox Relay Premium page shows only "Join the Waitlist"
 buttons and no price:
 - https://yeymail.com/blog/firefox-relay-limits (checked 2026-08-14)
 - https://dbotmaker.io/review/firefox-relay (checked November 2026)
 Neither says which country they checked from.
-
-Relay's own runtime API says Premium is sold in the US ($1.99/mo) and Germany (€1.99/mo),
-and not in Australia or Japan:
-https://relay.firefox.com/api/v1/runtime_data
-The FAQ lists the same countries: https://relay.firefox.com/faq/
-Related: mozilla/fx-private-relay#6262 (user asks why Australia is excluded).
 
 URL
 https://relay.firefox.com/premium/
@@ -82,20 +76,13 @@ Steps
 Do not click any purchase or waitlist button and do not fill in any form.
 
 Expected
-- US: prices shown for all three paid plans, buttons let you subscribe.
-- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only
-  (phone masking is US/CA/PR only).
-- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold
-  in Australia, so a waitlist there is expected behavior, not the bug.
+Premium plans show a price and a way to subscribe.
 
 Actual (as reported)
-Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.
+"Join the Waitlist" buttons and no price.
 
 Countries to test
-US, AU. Follow-up: DE.
-
-Report back per country: verdict (reproduced / not reproduced / expected by design),
-the price and currency or "no price", button labels, number of steps, run cost.`;
+US, AU`;
 
   const want = {
     title,
@@ -109,16 +96,12 @@ the price and currency or "no price", button labels, number of steps, run cost.`
       'Read the "Relay Premium is available in…" sentence on the page.',
       "Do not click any purchase or waitlist button and do not fill in any form.",
     ],
-    expected: [
-      "- US: prices shown for all three paid plans, buttons let you subscribe.",
-      "- Germany: price in EUR for Email protection; phone and VPN plans may be waitlist-only (phone masking is US/CA/PR only).",
-      "- Australia: waitlist only, no prices. This is by design: Relay Premium is not sold in Australia, so a waitlist there is expected behavior, not the bug.",
-    ].join("\n"),
-    actual: "Waitlist buttons and no price, country unknown. It only counts as the bug where Premium is sold.",
+    expected: "Premium plans show a price and a way to subscribe.",
+    actual: '"Join the Waitlist" buttons and no price.',
     countries: ["US", "AU"],
   };
 
-  it("reads bare section labels, wrapped lines and leaves the follow-up country out", () => {
+  it("reads bare section labels and wrapped lines", () => {
     expect(parseBugReport(title, description)).toMatchObject(want);
   });
 
@@ -140,6 +123,17 @@ the price and currency or "no price", button labels, number of steps, run cost.`
     expect(req.goal).toContain('4. For each paid plan');
     expect(req.goal).toContain("7. Do not click any purchase or waitlist button and do not fill in any form.");
     expect(req.goal).toMatch(/Do not click purchase, subscribe, sign-up or waitlist buttons \(such as "Get".*"Join the waitlist"\) and do not fill in or submit any form/);
+  });
+
+  it("does not hand the agent the answer: no by-design claim or country list in the issue", () => {
+    const md = readFileSync(new URL("../examples/firefox-relay-premium.md", import.meta.url), "utf8");
+    expect(md).not.toMatch(/by design|expected behavior|runtime_data|faq|6262|not sold|Australia|Germany/i);
+    // The agent still gets told to read the page's own availability sentence.
+    expect(buildRunRequest(parseBugReport(title, description), "AU").goal).toContain('6. Read the "Relay Premium is available in…" sentence on the page.');
+  });
+
+  it("skips countries after Follow-up", () => {
+    expect(parseBugReport("x", "URL: https://a.example\nCountries: US, AU. Follow-up: DE").countries).toEqual(["US", "AU"]);
   });
 
   it("still parses when Linear keeps the code fence around the body", () => {

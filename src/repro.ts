@@ -118,9 +118,9 @@ export function buildGoal(bug: BugReport, country?: string): string {
     "Stop as soon as you can tell whether the reported behavior happens.",
     [
       "Set verdict to exactly one of:",
-      `- "reproduced": you saw the reported actual behavior yourself, and the expected behavior above does not allow it for ${where}.`,
+      `- "reproduced": you saw the reported actual behavior yourself, and neither the issue nor the site says it is intended for ${where}.`,
       `- "not_reproduced": the site behaved correctly for ${where}; the reported behavior did not happen.`,
-      `- "expected_behavior": you saw the reported behavior, but the expected behavior above says it is how the site is meant to work in ${where} (by design).`,
+      `- "expected_behavior": you saw the reported behavior, but it is how the site is meant to work in ${where} (by design). Use it when the expected behavior above says so, or when the site itself states it, for example ${where} is missing from the site's own list of countries where the product or feature is available. Quote that statement in evidence. Do not guess that something is by design without such a statement.`,
     ].join("\n"),
     "summary: one plain sentence under 25 words saying what you saw, e.g. \"Prices shown for all three plans, buttons say Get Started.\"",
     "observed: at most 2 sentences, with exact error or button text. steps_taken: at most 6 short items. evidence: one short quote of on-page text, or the URL.",

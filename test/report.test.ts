@@ -116,12 +116,19 @@ describe("goal and schema", () => {
   it("defines each verdict for the proxy's country", () => {
     const goal = buildGoal(bug, "AU");
     expect(goal).toContain("proxy in Australia (AU)");
-    expect(goal).toContain('"reproduced": you saw the reported actual behavior yourself, and the expected behavior above does not allow it for Australia.');
+    expect(goal).toContain('"reproduced": you saw the reported actual behavior yourself, and neither the issue nor the site says it is intended for Australia.');
     expect(goal).toContain('"not_reproduced"');
-    expect(goal).toContain('"expected_behavior": you saw the reported behavior, but the expected behavior above says it is how the site is meant to work in Australia (by design).');
+    expect(goal).toContain('"expected_behavior": you saw the reported behavior, but it is how the site is meant to work in Australia (by design).');
     expect(goal).toContain("under 25 words");
     expect(goal).toContain("at most 2 sentences");
     expect(goal).toContain("at most 6 short items");
+  });
+
+  it("lets the site itself make something by design, not only the issue", () => {
+    const goal = buildGoal(bug, "AU");
+    expect(goal).toContain("Use it when the expected behavior above says so, or when the site itself states it");
+    expect(goal).toContain("Australia is missing from the site's own list of countries where the product or feature is available");
+    expect(goal).toContain("Quote that statement in evidence. Do not guess that something is by design without such a statement.");
   });
 });
 
