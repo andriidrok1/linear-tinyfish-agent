@@ -170,7 +170,7 @@ function details(o: CountryOutcome, badges: Record<Status, string>): string {
   } else {
     // TinyFish is asked for short fields; clip anyway so an expanded block still fits on screen.
     const r = o.result;
-    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(pageText(s), 1, 25)}`);
+    const steps = r.steps_taken.slice(0, MAX_STEPS).map((s, i) => `${i + 1}. ${firstSentences(pageText(s).replace(/^\s*(?:\d+[.)]|[-*•])\s+/, ""), 1, 25)}`);
     if (r.steps_taken.length > MAX_STEPS) steps.push(`…and ${r.steps_taken.length - MAX_STEPS} more`);
     body = [
       r.observed ? `**Observed:** ${firstSentences(pageText(r.observed), 2, 60)}` : "",

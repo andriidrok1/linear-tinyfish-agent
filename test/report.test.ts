@@ -64,6 +64,13 @@ describe("formatReport", () => {
     expect(body).toContain("**Observed:** One. Two.\n");
     expect(body).toContain("6. f\n…and 2 more");
   });
+
+  it("drops numbering TinyFish already put on steps", () => {
+    const r = ok("DE", "reproduced");
+    r.result!.steps_taken = ["1. Opened the page", "2) Clicked Ablehnen and reloaded", "- Scrolled down"];
+    const body = formatReport([r]);
+    expect(body).toContain("1. Opened the page\n2. Clicked Ablehnen and reloaded\n3. Scrolled down");
+  });
 });
 
 describe("asReproResult", () => {
