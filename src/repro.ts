@@ -126,8 +126,8 @@ export function buildGoal(bug: BugReport, country?: string): string {
         : `- "reproduced": you saw the reported actual behavior yourself, and neither the issue nor the site says it is intended for ${where}.`,
       verify
         ? `- "not_reproduced": the fix is live: the site behaved correctly for ${where} and the reported behavior did not happen.`
-        : `- "not_reproduced": the site behaved correctly for ${where}; the reported behavior did not happen.`,
-      `- "expected_behavior": you saw the reported behavior, but it is how the site is meant to work in ${where} (by design). Use it when the expected behavior above says so, or when the site itself states it, for example ${where} is missing from the site's own list of countries where the product or feature is available. Quote that statement in evidence. Do not guess that something is by design without such a statement.`,
+        : `- "not_reproduced": the site behaved correctly for ${where}; the reported behavior did not happen. If you saw the reported behavior, this verdict is wrong.`,
+      `- "expected_behavior": you saw the reported behavior, but it is how the site is meant to work in ${where} (by design). Use it when the expected behavior above says so, or when the site itself states it, for example ${where} is missing from the site's own list of countries where the product or feature is available. Quote that statement in evidence. Do not guess that something is by design without such a statement. If the site says the product or feature is available in ${where} and you still saw the reported behavior, the verdict is "reproduced".`,
     ].join("\n"),
     "summary: one plain sentence under 25 words saying what you saw, e.g. \"Prices shown for all three plans, buttons say Get Started.\"",
     "Before you answer, reread your evidence: summary and observed must agree with it and with the verdict. Compare names letter by letter, since similar names are easy to mix up.",
