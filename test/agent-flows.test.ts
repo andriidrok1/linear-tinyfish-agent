@@ -82,7 +82,7 @@ describe("Stop", () => {
     await run;
     expect(tf.requests).toEqual([]);
     expect(bodies(linear)).toContain("Stopped before any TinyFish run reported in.");
-    expect(linear.calls.filter((c) => c.kind === "plan" || c.kind === "url" || c.kind === "move")).toEqual([]);
+    expect(linear.calls.filter((c) => c.kind === "plan" || c.kind === "urls" || c.kind === "move")).toEqual([]);
   });
 
   it("is final: nothing is posted after the Stopped reply, and late run ids are cancelled", async () => {
@@ -237,6 +237,14 @@ describe("follow-ups", () => {
 });
 
 describe("countries and URLs across paths", () => {
+  it("a rerun replaces the live-browser links instead of piling them up", async () => {
+    const { linear, agent } = setup({}, ["US"]);
+    await agent.handle(created("URL: https://x.example"), linear);
+    await agent.handle(prompted("rerun JP"), linear);
+    const sets = linear.calls.filter((c) => c.kind === "urls").map((c: any) => c.urls);
+    expect(sets).toEqual([[{ label: "Live browser · US", url: "https://live/run_1" }], [{ label: "Live browser · JP", url: "https://live/run_2" }]]);
+  });
+
   it("after refusing a private URL in a rerun, takes a bare public URL as the answer", async () => {
     const { tf, linear, agent } = setup();
     await agent.handle(created("URL: https://x.example"), linear);

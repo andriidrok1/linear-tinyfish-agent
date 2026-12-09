@@ -1,4 +1,4 @@
-import type { AgentLinear, PlanStep } from "./linear.js";
+import type { AgentLinear, ExternalUrl, PlanStep } from "./linear.js";
 import { firstUrl, findCountries, isPrivateUrl, parseBugReport, readPromptContext, skippedNote, stripCountries, type BugReport } from "./parse.js";
 import type { CountryOutcome } from "./repro.js";
 import { flag, formatAllFailed, formatReport, verdictLabel } from "./report.js";
@@ -35,6 +35,9 @@ interface RunCtx {
   runIds: Set<string>;
   plan?: PlanStep[];
   planQueue: Promise<void>;
+  /** This run's live-browser links. They replace the previous run's in the session. */
+  links: ExternalUrl[];
+  linkQueue: Promise<void>;
 }
 
 interface SessionState {
@@ -303,7 +306,7 @@ export class ReproAgent {
 
   /** Marks the session busy with a new piece of work. Any older, stopped run stays detached. */
   private claim(state: SessionState, linear: AgentLinear): RunCtx {
-    const ctx: RunCtx = { abort: new AbortController(), runIds: new Set(), planQueue: Promise.resolve() };
+    const ctx: RunCtx = { abort: new AbortController(), runIds: new Set(), planQueue: Promise.resolve(), links: [], linkQueue: Promise.resolve() };
     state.current = ctx;
     state.running = true;
     state.stopped = false;
@@ -453,9 +456,13 @@ export class ReproAgent {
       onEvent: async (ev) => {
         if (!this.live(state, ctx)) return false;
         if (ev.type === "STREAMING_URL") {
-          await linear
-            .addExternalUrl(sessionId, `Live browser · ${country}`, ev.streaming_url as string)
-            .catch((e) => this.log("could not add external URL", e));
+          ctx.links.push({ label: `Live browser · ${country}`, url: ev.streaming_url as string });
+          const links = [...ctx.links];
+          // In order, so a slow update can't overwrite a newer, longer list.
+          ctx.linkQueue = ctx.linkQueue
+            .then(() => (this.live(state, ctx) ? linear.setExternalUrls(sessionId, links) : undefined))
+            .catch((e) => this.log("could not set external URLs", e));
+          await ctx.linkQueue;
         } else if (ev.type === "PROGRESS") {
           const purpose = String(ev.purpose ?? "").trim();
           if (purpose && throttle.shouldPost(country, purpose)) {

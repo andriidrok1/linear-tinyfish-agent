@@ -1,4 +1,4 @@
-import type { ActivityContent, AgentLinear, PlanStep } from "../src/linear.js";
+import type { ActivityContent, AgentLinear, ExternalUrl, PlanStep } from "../src/linear.js";
 
 /** An SSE response whose bytes arrive in awkward chunks, to exercise the parser. */
 export function sseResponse(events: object[], chunkSize = 17): Response {
@@ -18,7 +18,7 @@ export function sseResponse(events: object[], chunkSize = 17): Response {
 export type Call =
   | { kind: "activity"; content: ActivityContent; ephemeral: boolean }
   | { kind: "plan"; plan: PlanStep[] }
-  | { kind: "url"; label: string; url: string }
+  | { kind: "urls"; urls: ExternalUrl[] }
   | { kind: "move"; issueId: string };
 
 export class FakeLinear implements AgentLinear {
@@ -31,8 +31,8 @@ export class FakeLinear implements AgentLinear {
   async setPlan(_s: string, plan: PlanStep[]) {
     this.calls.push({ kind: "plan", plan });
   }
-  async addExternalUrl(_s: string, label: string, url: string) {
-    this.calls.push({ kind: "url", label, url });
+  async setExternalUrls(_s: string, urls: ExternalUrl[]) {
+    this.calls.push({ kind: "urls", urls });
   }
   async moveToFirstStartedState(issueId: string) {
     this.calls.push({ kind: "move", issueId });

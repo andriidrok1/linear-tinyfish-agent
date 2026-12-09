@@ -104,10 +104,11 @@ describe("ReproAgent, created session", () => {
     expect(runs[1].goal).toContain("proxy in Germany (DE)");
 
     // Live browser links.
-    expect(linear.calls.filter((c) => c.kind === "url")).toEqual([
-      { kind: "url", label: "Live browser · US", url: "https://stream.tinyfish.ai/US" },
-      { kind: "url", label: "Live browser · DE", url: "https://stream.tinyfish.ai/DE" },
-    ]);
+    const us = { label: "Live browser · US", url: "https://stream.tinyfish.ai/US" };
+    const de = { label: "Live browser · DE", url: "https://stream.tinyfish.ai/DE" };
+    const urlCalls = linear.calls.filter((c) => c.kind === "urls");
+    expect(urlCalls).toHaveLength(2);
+    expect((urlCalls.at(-1) as any).urls.sort((a: any, b: any) => a.label.localeCompare(b.label))).toEqual([de, us]);
 
     // PROGRESS -> non-ephemeral actions, duplicates dropped, heartbeats ignored.
     const actions = linear.calls.filter((c) => c.kind === "activity" && c.content.type === "action");

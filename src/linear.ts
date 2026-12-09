@@ -4,6 +4,11 @@ export type ActivityContent =
   | { type: "thought" | "response" | "error" | "elicitation"; body: string }
   | { type: "action"; action: string; parameter: string; result?: string };
 
+export interface ExternalUrl {
+  label: string;
+  url: string;
+}
+
 export interface PlanStep {
   content: string;
   status: "pending" | "inProgress" | "completed" | "canceled";
@@ -13,7 +18,8 @@ export interface PlanStep {
 export interface AgentLinear {
   activity(agentSessionId: string, content: ActivityContent, ephemeral?: boolean): Promise<void>;
   setPlan(agentSessionId: string, plan: PlanStep[]): Promise<void>;
-  addExternalUrl(agentSessionId: string, label: string, url: string): Promise<void>;
+  /** Replaces the session's external links (not appends), so reruns don't pile up stale ones. */
+  setExternalUrls(agentSessionId: string, urls: ExternalUrl[]): Promise<void>;
   moveToFirstStartedState(issueId: string): Promise<void>;
   sessionIssue(agentSessionId: string): Promise<{ id: string; identifier: string; title: string; description: string } | undefined>;
 }
@@ -63,8 +69,8 @@ export class SdkAgentLinear implements AgentLinear {
     await this.call((c) => c.updateAgentSession(agentSessionId, { plan: plan as any }));
   }
 
-  async addExternalUrl(agentSessionId: string, label: string, url: string) {
-    await this.call((c) => c.updateAgentSession(agentSessionId, { addedExternalUrls: [{ label, url }] }));
+  async setExternalUrls(agentSessionId: string, urls: ExternalUrl[]) {
+    await this.call((c) => c.updateAgentSession(agentSessionId, { externalUrls: urls }));
   }
 
   /**
