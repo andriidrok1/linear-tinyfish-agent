@@ -56,7 +56,7 @@ If something in `.env` is missing or wrong, the server lists every problem and e
 
 ## 6. Assign a bug
 
-Create an issue, then assign it to TinyFish (it becomes the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](examples/firefox-relay-premium.md) checks a real complaint: two reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, without saying where they looked. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
+Create an issue, then assign it to TinyFish (it becomes the delegate, you stay the assignee), or write `@TinyFish` in a comment. The demo issue in [examples/firefox-relay-premium.md](../examples/firefox-relay-premium.md) checks a real complaint: two reviews say the Firefox Relay Premium page shows only "Join the Waitlist" and no price, without saying where they looked. Relay picks the country from the CDN's IP header, so a TinyFish proxy really changes what the page shows.
 
 Title: `Relay Premium page shows only "Join the Waitlist" and no price`
 
