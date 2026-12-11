@@ -6,7 +6,18 @@ Assign a bug in Linear to @TinyFish. It opens the page in real browsers from the
 
 Links: [Full uncut run](https://drive.google.com/file/d/1WFPtbhQCU5T0yjM2Kw1z9OMtLXwUb8r5/view?usp=sharing) · Demo video: {VIDEO_URL} · Live instance: https://web-production-6584b901.up.railway.app
 
-## Why Linear
+## Quick start
+
+```bash
+git clone https://github.com/andriidrok1/linear-tinyfish-agent && cd linear-tinyfish-agent
+npm install && cp .env.example .env
+cloudflared tunnel --url http://localhost:3000   # terminal 1, copy the https address into PUBLIC_URL
+npm run build && npm start                         # terminal 2, after filling .env
+```
+
+Fill `.env` with the Linear OAuth app credentials and a TinyFish API key, open `<PUBLIC_URL>/oauth/authorize` to install the app, then assign an issue to TinyFish. Each step is explained in [Setup](#setup). To try TinyFish without Linear: `npm run smoke -- --input examples/firefox-relay-premium.json --dry-run`.
+
+## Why I picked Linear
 
 Linear is where engineering work gets assigned, and agents are first-class there: you delegate an issue to an agent the same way you hand it to a teammate. Linear's [agent directory](https://linear.app/integrations/agents) has no TinyFish agent yet.
 
